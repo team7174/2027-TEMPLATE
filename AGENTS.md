@@ -5,11 +5,17 @@ See `README.md` for setup, deployment and bench checks.
 
 ## Project layout and starters
 
+- Template only: `scripts/new_project.ps1` clones, sets team and tests;
+  `tools/subsystem-generator.html` previews the Python CLI offline (keep snapshots in sync).
+  `python scripts/make_competition_repo.py --dest ../MatchRobot` exports standalone
+  ChargerLib sources without starters or generators. Never force over team work.
+
 - Read `examples/START_HERE.md` before adding a subsystem or custom IO.
-  Prefer `python scripts/new_subsystem.py`; review generated IDs and bindings.
+  Prefer `python scripts/new_subsystem.py`; `--wire` previews, `--wire --apply`
+  writes container wiring and Catch2 entries. Review all IDs and bindings.
   Copy the `.hpp` from `examples/include/subsystems/` and matching `.cpp`
   from `examples/cpp/subsystems/`. Keep the originals intact for tests:
-  - `ExampleIntakeSubsystem` — rollers and hold-to-run commands.
+  - `ExampleIntakeSubsystem` — rollers; `flywheel` uses `FlywheelPreset`.
   - `ExamplePivotSubsystem` — profiled motion and limits.
   - `ExampleCustomSensorIO` — custom inputs and simulation.
   - `ExampleSuperstructureSubsystem` — coordinated requests and interlocks.
@@ -17,7 +23,8 @@ See `README.md` for setup, deployment and bench checks.
     callback wiring to `CommandSwerveDrivetrain`. Preserve capture age across clocks.
     Use one filter per camera and `LimelightVisionIOSim` with field tags on desktop.
   - `ExampleElevatorSubsystem` — `ProfiledLinearMechanism` in meters; establish zero.
-  All six originals belong only to Catch2. Never link them into robot executables.
+  - `ExampleTurretSubsystem` — EasyCRT feedback check, wrapped travel and ComputeChain.
+  All originals belong only to Catch2. Never link them into robot executables.
 - Put subsystem headers in `src/main/include/subsystems/` and implementations
   in `src/main/cpp/subsystems/`. Keep season-specific commands here, not in the library.
   Require separate `.hpp` declarations and `.cpp` definitions. Include CTRE/REV

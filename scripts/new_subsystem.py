@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Generate Team 7174 C++ from the same starters that Catch2 exercises."""
 import argparse
+import difflib
 import math
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STARTERS = dict(roller='Intake', pivot='Pivot', elevator='Elevator', sensor='Gate',
-                vision='Vision', superstructure='Superstructure')
+                vision='Vision', superstructure='Superstructure', turret='Turret', flywheel='Intake')
 MODELS = dict(talonfx='KrakenX60', talonfxs='NEO', sparkflex='NeoVortex', sparkmax='NEO')
-RATIOS = dict(roller=4., pivot=20., elevator=10., superstructure=4.)
+RATIOS = dict(roller=4., pivot=20., elevator=10., superstructure=4., turret=20., flywheel=1.)
 
 
 def arguments():
@@ -22,7 +23,11 @@ def arguments():
     parser.add_argument('--bus', help='CTRE bus name or REV CAN_S0 through CAN_S4')
     parser.add_argument('--ratio', type=float, help='motor turns per output turn')
     parser.add_argument('--output-root', type=Path, default=ROOT)
+    parser.add_argument('--wire', action='store_true', help='preview generation and project wiring as a diff')
+    parser.add_argument('--apply', action='store_true', help='write the --wire preview')
     a = parser.parse_args()
+    if a.apply and not a.wire:
+        parser.error('--apply requires --wire')
     interactive = not (a.name and a.type)
 
     def ask(key, default, cast=str):
@@ -78,7 +83,7 @@ def motor_source(source, kind, a):
     source = source.replace('KrakenX60()', f'{MODELS[a.vendor]}({count})')
     source = source.replace('    // EDIT HERE: use NeoVortex() instead for a Vortex motor, even in simulation.\n', '')
     block = f'        const wpi::CANPort port = wpi::CANPort::{a.bus};\n' if rev else ''
-    if not rev or kind == 'pivot':
+    if not rev or kind in ('pivot', 'turret'):
         bus = 'canivore' if rev else a.bus
         block += f'        const ::ctre::phoenix6::CANBus bus{{"{bus}"}};\n'
     args = f'port, {a.id}, config' if rev else f'{a.id}, bus, config'
@@ -88,9 +93,9 @@ def motor_source(source, kind, a):
     if a.vendor == 'talonfxs':
         args += ', ::ctre::phoenix6::signals::MotorArrangementValue::NEO_JST'
     block += f'        motor = std::make_unique<chargerlib::{vendor}::{adapter}MotorIO>({args});\n'
-    if kind == 'pivot':
-        encoder = next(i for i in range(33, 63) if i not in (a.id, a.follower_id))
-        block += f'        encoder = std::make_unique<chargerlib::ctre::CANcoderIO>({encoder}, bus); // EDIT HERE\n'
+    ids = (i for i in range(33, 63) if i not in (a.id, a.follower_id))
+    for field in {'pivot': ['encoder'], 'turret': ['encoderA', 'encoderB']}.get(kind, []):
+        block += f'        {field} = std::make_unique<chargerlib::ctre::CANcoderIO>({next(ids)}, bus); // EDIT HERE\n'
     start = source.index('    if (wpi::RobotBase::IsReal()) {\n')
     end = source.index('    } else {', start)
     return source[:source.index('\n', start)+1] + block + source[end:]
@@ -105,7 +110,17 @@ def render(a):
     for folder, ext in [('include', 'hpp'), ('cpp', 'cpp')]:
         directory = Path(folder) / 'subsystems'
         text = (ROOT / 'examples' / directory / f'{old}.{ext}').read_text(encoding='utf-8')
-        if ext == 'cpp' and kind in ('roller', 'pivot', 'elevator'):
+        if kind == 'flywheel':
+            text = text.replace('RunIntake', 'Spin').replace('IntakeCommand', 'SpinCommand')
+            if ext == 'cpp':
+                text = text.replace('#include <algorithm>', '#include <algorithm>\n#include "chargerlib/mechanisms/MechanismPresets.hpp"')
+                text = text.replace('    if (wpi::RobotBase::IsReal())',
+                    '    const auto preset = chargerlib::FlywheelPreset(config);\n'
+                    '    config = preset.motor;\n    if (wpi::RobotBase::IsReal())')
+                text = text.replace('chargerlib::RollerConfig{"/Subsystems/Intake", 0.1_tps}',
+                                    'preset.Roller("/Subsystems/Intake")')
+                text = text.replace('0.1 turns/sec', 'the preset tolerance')
+        if ext == 'cpp' and kind in RATIOS and kind != 'superstructure':
             text = motor_source(text, kind, a)
         text = text.replace(old, cls).replace('"Example' + base + '"', f'"{name}"')
         text = text.replace('/Subsystems/' + base, '/Subsystems/' + name).replace('"' + base + '/', '"' + name + '/')
@@ -149,6 +164,8 @@ def render(a):
             setup = '    chargerlib::BatterySimManager batterySim;\n    ' + deps + f'\n    Subject subject{{{member}Roller, {member}Arm}};'
         action, check = {
             'roller': ('IntakeCommand()', 'subject.Inputs().connected'),
+            'flywheel': ('SpinCommand()', 'subject.Inputs().connected'),
+            'turret': ('GoToAngleCommand(wpi::units::turn_t{0.1})', 'subject.IsCalibrated()'),
             'pivot': ('GoToAngleCommand(wpi::units::turn_t{0.1})', 'subject.IsCalibrated()'),
             'elevator': ('GoToHeightCommand(wpi::units::meter_t{0.4})', '!subject.AtGoal()'),
             'superstructure': ('ScoreWhenReadyCommand()', 'subject.State() == Subject::SystemState::kIdle')
@@ -169,6 +186,46 @@ TEST_CASE("{name}: desktop startup", "[generated]") {{
     return files, (include, declaration, binding)
 
 
+def insert_after(text, anchor, lines):
+    if text.count(anchor) != 1:
+        raise SystemExit(f'Expected exactly one wiring anchor: {anchor.strip()}')
+    return text.replace(anchor, anchor + lines)
+
+
+def wire(root, files, wiring):
+    header = Path('src/main/include/RobotContainer.hpp')
+    source = Path('src/main/cpp/RobotContainer.cpp')
+    build = Path('build.gradle')
+    original = {}
+    for path in (header, source, build):
+        if not (root / path).is_file():
+            raise SystemExit(f'--wire requires a template checkout: missing {root / path}')
+        original[path] = (root / path).read_bytes().decode('utf-8')
+    include, member, binding = wiring
+    h, cpp, gradle = (text.replace('\r\n', '\n') for text in original.values())
+    if include in h or member in h or binding in cpp:
+        raise SystemExit('Refusing duplicate RobotContainer wiring')
+    h = insert_after(h, '#include "SwerveTelemetry.hpp"\n', include + '\n')
+    files[header] = insert_after(h, '    chargerlib::BatterySimManager& batterySim;\n', f'    {member}\n')
+    files[source] = insert_after(cpp, '    auto teleop = wpi::cmd::RobotModeTriggers::Teleop();\n',
+                                 f'    {binding}\n')
+    # Keep the wildcard for existing/manual tests. Gradle unions include patterns.
+    target = '        wpilibUserProgramCatch2Test(GoogleTestTestSuiteSpec) {\n'
+    if gradle.count(target) != 1:
+        raise SystemExit('Missing or ambiguous Catch2 target')
+    before, block = gradle.split(target)
+    suite, end, after = block.partition('\n        }')
+    if not end:
+        raise SystemExit('Unterminated Catch2 target')
+    tests = [p.name for p in files if p.parent == Path('src/test/cpp')]
+    if any(test in suite for test in tests):
+        raise SystemExit('Refusing duplicate test registration')
+    suite = insert_after(suite, "                    include '**/*.cpp'\n",
+                         ''.join(f"                    include '{test}'\n" for test in tests))
+    files[build] = before + target + suite + end + after
+    return original
+
+
 def main():
     a = arguments()
     files, wiring = render(a)
@@ -176,12 +233,25 @@ def main():
     for path in files:
         if (root / path).exists() or (ROOT / 'examples/include/subsystems' / path.name).exists():
             raise SystemExit(f'Refusing to overwrite or shadow {path}')
+    original = wire(root, files, wiring) if a.wire else {}
+    if a.wire and not a.apply:
+        for path, text in files.items():
+            old = original.get(path, '').replace('\r\n', '\n')
+            print(''.join(difflib.unified_diff(old.splitlines(True), text.splitlines(True),
+                  f'a/{path.as_posix()}' if old else '/dev/null', f'b/{path.as_posix()}')), end='')
+        return
     for path, text in files.items():
         dest = root / path
+        if path in original:
+            if '\r\n' in original[path]:
+                text = text.replace('\n', '\r\n')
+            dest.write_bytes(text.encode('utf-8'))
+            continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         with dest.open('x', encoding='utf-8') as output:
             output.write(text)
-    print(*wiring, sep='\n')
+    if not a.wire:
+        print(*wiring, sep='\n')
 
 
 if __name__ == '__main__':

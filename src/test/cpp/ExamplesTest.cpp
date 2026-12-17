@@ -1,4 +1,6 @@
 #include "subsystems/ExampleIntakeSubsystem.hpp"
+#include "subsystems/ExampleTurretSubsystem.hpp"
+#include "chargerlib/mechanisms/MechanismPresets.hpp"
 #include "subsystems/ExampleElevatorSubsystem.hpp"
 #include "chargerlib/core/LogReplayReader.hpp"
 #include "wpi/datalog/DataLogWriter.hpp"
@@ -33,12 +35,15 @@ using Power = wpi::sim::RoboRioSim;
 struct PivotDisplay {
     wpi::nt::NetworkTableInstance nt = wpi::nt::NetworkTableInstance::GetDefault();
     PivotDisplay() {
+        wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExampleTurret",
+            std::make_shared<wpi::backend::NetworkTablesTelemetryBackend>(nt, "/Telemetry"));
         wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExamplePivot",
             std::make_shared<wpi::backend::NetworkTablesTelemetryBackend>(nt, "/Telemetry"));
         wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExampleElevator",
             std::make_shared<wpi::backend::NetworkTablesTelemetryBackend>(nt, "/Telemetry"));
     }
     ~PivotDisplay() {
+        wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExampleTurret", nullptr);
         wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExamplePivot", nullptr);
         wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExampleElevator", nullptr);
     }
@@ -69,6 +74,65 @@ struct Desktop {
     }
 };
 }  // namespace
+
+TEST_CASE("Examples: turret wraps within travel and drops stale requests", "[examples]") {
+    using Mode = chargerlib::TurretMode;
+    Desktop desktop;
+    PivotDisplay display;
+    subsystems::ExampleTurretSubsystem turret{desktop.battery};
+    auto poses = display.nt.GetStructArrayTopic<wpi::math::Pose3d>("/Subsystems/Robot3D/Setpoint").Subscribe({});
+    desktop.Tick(turret);
+    REQUIRE(turret.IsCalibrated());
+    auto command = turret.GoToAngleCommand(0.875_tr);
+    command.get()->Initialize();
+    desktop.Tick(turret);
+    REQUIRE(turret.State().mode == Mode::Wrapped);
+    CHECK(turret.State().setpoint == -0.125_tr);
+    const auto links = poses.Get();
+    REQUIRE(links.size() == 2);
+    CHECK(links[1].Y() < -0.2_m);
+    SECTION("measured pinions follow through wrap") {
+        for (int i = 0; i < 200 && !turret.State().atGoal; ++i) desktop.Tick(turret);
+        CHECK(turret.State().atGoal);
+    }
+    SECTION("disconnect requires a new request") {
+        turret.SetSimConnected(false);
+        desktop.Tick(turret);
+        CHECK_FALSE(turret.IsCalibrated());
+        CHECK(turret.State().mode == Mode::Disabled);
+        turret.SetSimConnected(true);
+        desktop.Tick(turret);
+        CHECK(turret.IsCalibrated());
+        CHECK(turret.State().mode == Mode::Disabled);
+    }
+    SECTION("disable and re-enable") {
+        DS::SetEnabled(false);
+        DS::NotifyNewData();
+        desktop.Tick(turret);
+        DS::SetEnabled(true);
+        DS::NotifyNewData();
+        desktop.Tick(turret);
+        CHECK(turret.State().mode == Mode::Disabled);
+    }
+    command.get()->End(true);
+    CHECK(turret.State().mode == Mode::Disabled);
+    auto invalid = turret.GoToAngleCommand(wpi::units::turn_t{std::numeric_limits<double>::quiet_NaN()});
+    invalid.get()->Initialize();
+    desktop.Tick(turret);
+    CHECK(turret.State().mode == Mode::Disabled);
+    invalid.get()->End(false);
+}
+
+TEST_CASE("Examples: flywheel preset coasts and requires live velocity feedback", "[examples]") {
+    const auto preset = chargerlib::FlywheelPreset();
+    CHECK_FALSE(preset.motor.brakeMode);
+    chargerlib::MotorInputs sample{};
+    sample.velocity = 10_tps;
+    CHECK_FALSE(preset.AtVelocity(sample, 10_tps));
+    sample.connected = true;
+    CHECK(preset.AtVelocity(sample, 10_tps));
+    CHECK_FALSE(preset.AtVelocity(sample, 12_tps));
+}
 
 TEST_CASE("Examples: coordinated requests interlock, interrupt and forget disabled actions", "[examples]") {
     using Coordinator = subsystems::ExampleSuperstructureSubsystem;

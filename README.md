@@ -21,6 +21,12 @@ git submodule status
 
 For an existing clone missing library headers, run `git submodule update --init --recursive` from the root. After pulling a new parent revision, repeat that command with a clean submodule to match its pin.
 
+### Project tools (template checkout only)
+
+- Run `.\scripts\new_project.ps1 -RepoName Robot2027 -DestParent ..` to clone recursively. Omit the name for a prompt; Enter accepts team 7174. Supply `-TeamNumber 7174` for unattended use, `-TemplateUrl` / `-Ref` for another source, `-SkipBuild` to skip `gradlew.bat test`, or `-Force` to move an existing project to a sibling backup. Only run builds from trusted templates.
+- Open [the subsystem generator](tools/subsystem-generator.html) locally for offline previews and a copyable Python command. Notes are comments, not enforced limits. Review the `--wire` diff before adding `--apply`.
+- After generating mechanisms, run `python scripts/make_competition_repo.py --dest ../MatchRobot --init-git` (Python 3, standard library). `--remote URL` also initializes Git and sets origin. **`--force` replaces the whole destination.** `-CleanCompetition` on the setup script exports a fresh clone instead. Both exports keep ChargerLib as ordinary source, not a submodule, and omit history, examples, dependent tests and template tools. Submodule and starter instructions below apply only to the original template.
+
 ### Team and deployment
 
 The checked-in `teamNumber` in `.wpilib/wpilib_preferences.json` is **7174**. Adopting teams can change that setting in their own checkout or override it **on each invocation**. Replace `<TEAM_NUMBER>` (including the brackets) with your team number in `.\gradlew.bat build -PteamNumber=<TEAM_NUMBER>`. A build override does not carry over to deploy. Verify the Driver Station team, target robot and network before deploying.
@@ -75,11 +81,15 @@ Run `python scripts/new_subsystem.py` for prompts or provide both `--name` and `
 python scripts/new_subsystem.py --name Wrist --type pivot --vendor talonfx --id 32 --bus canivore --ratio 20
 python scripts/new_subsystem.py --name Conveyor --type roller --vendor sparkflex --id 21 --follower-id 22 --bus CAN_S0 --ratio 4
 python scripts/new_subsystem.py --name Sight --type vision --output-root "$env:TEMP\7174-preview"
+python scripts/new_subsystem.py --name Table --type turret --id 41 --wire
+python scripts/new_subsystem.py --name Spinner --type flywheel --vendor sparkflex --id 42 --ratio 1 --wire
 ```
 
-The standard-library script reads the six tested starters. Types: `roller`, `pivot`, `elevator`, `sensor`, `vision`, `superstructure`. Motor options select `talonfx` (Kraken X60), `talonfxs` (NEO JST), `sparkmax` (NEO) or `sparkflex` (Vortex). REV ports are `CAN_S0` through `CAN_S4`; the pivot CANcoder uses a separate CTRE bus for REV. `superstructure` also emits its roller and arm; motor flags configure the roller and the arm uses the same vendor with its own ID and ratio. Inspect all hardware constants, including follower direction. Sensor and vision take no motor flags.
+Types: `roller`, `pivot`, `elevator`, `sensor`, `vision`, `superstructure`, `turret`, `flywheel`. Motor options select `talonfx` (Kraken X60), `talonfxs` (NEO JST), `sparkmax` (NEO) or `sparkflex` (Vortex). REV ports are `CAN_S0` through `CAN_S4`; pivot and turret CANcoders use a separate CTRE bus for REV. `superstructure` emits its roller and arm; motor flags configure the roller and the arm uses the same vendor with its own ID and ratio. Sensor and Limelight vision take no motor flags.
 
-Paste the three output lines as the include and member below `batterySim` in `RobotContainer.hpp`, then the binding or name assignment after `auto teleop` in `RobotContainer.cpp`. The generator does not edit either file. The original six starters compile only in Catch2; generate or copy a starter to run it in Desktop Sim. Starter 5 automatically selects `LimelightVisionIOSim` there, with sample tags and independent MegaTag2 filtering for each camera. Starter 6 uses `ProfiledLinearMechanism` and assumes a zeroed carriage at startup.
+Default: create new files and print manual wiring. **`--wire` prints a unified diff without writing anything.** Repeat the same command with `--wire --apply` to create files, edit `RobotContainer` and explicitly include the generated tests only in `wpilibUserProgramCatch2Test`. Wiring requires a template checkout at the output root. Review CAN IDs, follower directions and right-bumper conflicts before enabling.
+
+The seven originals compile only in Catch2. See [starter setup](examples/START_HERE.md) for Limelight simulation, elevator zeroing and turret calibration. `turret` combines `EasyCRT`, `TurretMechanism` and `Robot3DPoseLogger::ComputeChain()`. `flywheel` adapts the roller starter with `FlywheelPreset` for coast mode and speed tolerance.
 
 See the [Kickoff Day-1 Hardware Checklist](examples/START_HERE.md#kickoff-day-1-hardware-checklist). Copy the matching `.hpp` and `.cpp` from `examples/include/subsystems/` and `examples/cpp/subsystems/`. Starter 4 coordinates interacting mechanisms; Starter 5 connects Limelight vision to swerve.
 

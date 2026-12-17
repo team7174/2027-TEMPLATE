@@ -12,13 +12,21 @@ A **subsystem** owns one part of the robot. A **command** tells it what to do. S
 
 ## Fastest route: generate a subsystem
 
+Need a checkout? Run `.\scripts\new_project.ps1 -DestParent ..` and enter a repo name and team (default 7174). It clones submodules and runs `gradlew.bat test` unless you pass `-SkipBuild`.
+
+Open [Team 7174's offline generator](../tools/subsystem-generator.html) in a browser. Preview the files, then run the copied command from the template root. Notes don't change limits. Finish generating before `python scripts/make_competition_repo.py --dest ../MatchRobot`: the standalone copy keeps ChargerLib sources but removes examples and tools. Use `-CleanCompetition` during setup only if you want that stripped layout immediately.
+
 From the project root run `python scripts/new_subsystem.py` and answer the prompts, or use flags:
 
 ```powershell
 python scripts/new_subsystem.py --name Lift --type elevator --vendor talonfx --id 34 --follower-id 35 --bus canivore --ratio 10
+python scripts/new_subsystem.py --name Table --type turret --id 41 --wire
+python scripts/new_subsystem.py --name Table --type turret --id 41 --wire --apply
 ```
 
-Python 3 only, no packages. The script writes the header, source and Catch2 test without overwriting files. Paste lines 1 and 2 into `RobotContainer.hpp` (includes, then below `batterySim`); paste line 3 below `auto teleop` in `ConfigureBindings()` in `RobotContainer.cpp`. Sensors and cameras run periodically without a button. Use `--output-root` to preview elsewhere. Verify every ID, bus, sensor zero, gain and limit before enabling. Do not assign competing commands to the same button.
+Python 3 only, no packages. Without `--wire`, the script creates the header, source and Catch2 test and prints manual wiring (include, member below `batterySim`, binding below `auto teleop`). `--wire` previews **all** changes without writing; repeat with `--apply` to generate files, wire the container and register tests only in `wpilibUserProgramCatch2Test`. For wiring, `--output-root` must contain a template checkout. Existing generated files are never overwritten.
+
+Sensors and cameras run periodically without a button. Motor commands default to the right bumper. Remap competing bindings and verify every ID, bus, sensor zero, gain and limit before enabling.
 
 ## Which file should I copy?
 
@@ -30,6 +38,8 @@ Python 3 only, no packages. The script writes the header, source and Catch2 test
 | Superstructure State Machine | 4 · [header](include/subsystems/ExampleSuperstructureSubsystem.hpp) + [source](cpp/subsystems/ExampleSuperstructureSubsystem.cpp) | Coordinate Starters 1 and 2; wait for the arm before scoring |
 | Limelight Vision | 5 · [header](include/subsystems/ExampleVisionSubsystem.hpp) + [source](cpp/subsystems/ExampleVisionSubsystem.cpp) | Filter MegaTag2 measurements before updating swerve |
 | Elevator | 6 · [header](include/subsystems/ExampleElevatorSubsystem.hpp) + [source](cpp/subsystems/ExampleElevatorSubsystem.cpp) | Profile height in meters with gravity and end stops |
+| Turret | 7 · [header](include/subsystems/ExampleTurretSubsystem.hpp) + [source](cpp/subsystems/ExampleTurretSubsystem.cpp) | Compare two absolute pinions with unwrapped motor feedback |
+| Flywheel | Generate `--type flywheel` from Starter 1 | `SpinCommand()` uses `FlywheelPreset` for coast and speed tolerance |
 
 The **WCP ThroughBore by CANcoder** uses `CANcoderIO`, not a duty-cycle input. Set the absolute offset once.
 
@@ -67,6 +77,8 @@ pathplanner::NamedCommands::registerCommand("Score", superstructure.ScoreWhenRea
 **Starter 5:** Include its header and paste the commented wiring after `drivetrain`. The consumer preserves capture age in Phoenix time. For two cameras pass `std::vector<Vision::CameraConfig>{{"limelight-front"}, {"limelight-back"}}` as argument three. Set each simulated `cameraToRobot` transform and replace sample tags with field coordinates. `LimelightVisionIOSim` uses the supplied drivetrain pose, not independent ground truth. On hardware configure the mount on each Limelight.
 
 **Starter 6:** Declare `subsystems::ExampleElevatorSubsystem lift{batterySim};` and bind `lift.GoToHeightCommand(wpi::units::meter_t{0.4})` with `WhileTrue`. Establish zero at the bottom before starting; there is no automatic homing. Verify drum radius and carriage mass in `ElevatorMotorIOSim`. Support the load: release cuts power and gravity still acts.
+
+**Starter 7:** Bind `GoToAngleCommand(wpi::units::turn_t{0.1})` with `WhileTrue`. Zero both CANcoders and the motor at the same mechanical reference. Check pinion direction, tooth counts and cable limits; travel must be narrower than `EasyCRT::Period()`. The CRT check does not zero the motor. A disagreement or disconnect stops motion; release and press again after recovery. `TurretMechanism` selects the nearest allowed wrapped heading. `Robot3DPoseLogger::ComputeChain()` places the tip relative to the platform; compare both entries in the measured and setpoint arrays.
 
 - [ ] **4. Build, then simulate** from the project root in PowerShell:
 

@@ -1,0 +1,83 @@
+"""Exercise the CLI against isolated copies of the three wiring targets."""
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADER = 'src/main/include/RobotContainer.hpp'
+SOURCE = 'src/main/cpp/RobotContainer.cpp'
+
+
+class GeneratorTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for path in (HEADER, SOURCE, 'build.gradle'):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, self.root / path)
+
+    def snapshot(self):
+        return {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+
+    def generate(self, *args, fail=False):
+        result = subprocess.run([sys.executable, ROOT / 'scripts/new_subsystem.py',
+                                 '--output-root', self.root, *args], capture_output=True, text=True)
+        self.assertEqual(result.returncode != 0, fail, result.stderr)
+        return result.stdout
+
+    def test_wire(self):
+        for kind in ('turret', 'flywheel', 'roller', 'pivot', 'elevator', 'sensor', 'vision', 'superstructure'):
+            with self.subTest(kind=kind):
+                name = 'Demo' + kind.title()
+                args = ['--type', kind, '--name', name, '--wire']
+                if kind == 'turret':
+                    args += ['--vendor', 'sparkmax', '--id', '33', '--follower-id', '34']
+                before = self.snapshot()
+                diff = self.generate(*args)
+                self.assertEqual(before, self.snapshot())
+                for path in (HEADER, SOURCE, 'build.gradle'):
+                    self.assertIn('+++ b/' + path, diff)
+                self.generate(*args, '--apply')
+                self.assertIn(name + 'Subsystem.hpp', (self.root / HEADER).read_text())
+                self.assertIn('demo' + kind.title() + 'Subsystem.', (self.root / SOURCE).read_text())
+                build = (self.root / 'build.gradle').read_text()
+                main, suite = build.split('wpilibUserProgramCatch2Test(')
+                self.assertNotIn(name, main)
+                for test in self.root.glob('src/test/cpp/*Test.cpp'):
+                    self.assertEqual(suite.count(test.name), 1)
+                after = self.snapshot()
+                self.generate(*args, '--apply', fail=True)
+                self.assertEqual(after, self.snapshot())
+        turret = (self.root / 'src/main/cpp/subsystems/DemoTurretSubsystem.cpp').read_text()
+        for device in (35, 36):
+            self.assertIn(f'CANcoderIO>({device}, bus)', turret)
+        wheel = (self.root / 'src/main/cpp/subsystems/DemoFlywheelSubsystem.cpp').read_text()
+        self.assertIn('FlywheelPreset(config)', wheel)
+        self.assertIn('preset.Roller("/Subsystems/DemoFlywheel")', wheel)
+
+    def test_validation_before_writes(self):
+        before = self.snapshot()
+        for flags in (['--id', '5', '--follower-id', '5'], ['--ratio', 'nan'], ['--ratio', '0'],
+                      ['--ratio', '-1'], ['--apply'], ['--name', '../bad']):
+            self.generate('--type', 'turret', '--name', 'Table', *flags, fail=True)
+        self.assertEqual(before, self.snapshot())
+        (self.root / SOURCE).write_text('missing anchor')
+        before = self.snapshot()
+        self.generate('--type', 'flywheel', '--name', 'Wheel', '--wire', '--apply', fail=True)
+        self.assertEqual(before, self.snapshot())
+
+    def test_manual_default(self):
+        before = self.snapshot()
+        output = self.generate('--type', 'flywheel', '--name', 'Wheel')
+        self.assertIn('wheelSubsystem.SpinCommand()', output)
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(len(self.snapshot()), len(before) + 3)
+
+
+if __name__ == '__main__':
+    unittest.main()
