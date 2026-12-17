@@ -12,21 +12,28 @@ using namespace wpi::units::literals;
 
 TEST_CASE("Motor inputs serialize in mechanism units", "[chargerlib][struct]") {
     using Schema = wpi::util::Struct<chargerlib::MotorInputs>;
-    STATIC_REQUIRE(Schema::GetSize() == 32);
-    CHECK(Schema::GetTypeName() == "ChargerLibMotorInputs");
-    CHECK(Schema::GetSchema() == "double positionTurns;double velocityTurnsPerSecond;double appliedVolts;double currentAmps");
+    STATIC_REQUIRE(Schema::GetSize() == 41);
+    CHECK(Schema::GetTypeName() == "ChargerLibMotorInputsV2");
+    CHECK(Schema::GetSchema() == "double positionTurns;double velocityTurnsPerSecond;double appliedVolts;double currentAmps;double temperatureCelsius;bool connected");
     std::array<uint8_t, Schema::GetSize()> bytes{};
-    Schema::Pack(bytes, {-1.25_tr, 2.5_tps, -3.75_V, 4.5_A});
+    Schema::Pack(bytes, {-1.25_tr, 2.5_tps, -3.75_V, 4.5_A, wpi::units::celsius_t{-12.5}, true});
     auto raw = std::span{bytes};
     CHECK(wpi::util::UnpackStruct<double>(raw.subspan(0, 8)) == -1.25);
     CHECK(wpi::util::UnpackStruct<double>(raw.subspan(8, 8)) == 2.5);
     CHECK(wpi::util::UnpackStruct<double>(raw.subspan(16, 8)) == -3.75);
     CHECK(wpi::util::UnpackStruct<double>(raw.subspan(24, 8)) == 4.5);
+    CHECK(wpi::util::UnpackStruct<double>(raw.subspan(32, 8)) == -12.5);
+    CHECK(raw[40] == 1);
     const auto value = Schema::Unpack(bytes);
     CHECK(value.position == -1.25_tr);
     CHECK(value.velocity == 2.5_tps);
     CHECK(value.appliedVoltage == -3.75_V);
     CHECK(value.currentDraw == 4.5_A);
+    CHECK(value.temperature.value() == -12.5);
+    CHECK(value.connected);
+    Schema::Pack(bytes, {});
+    CHECK(raw[40] == 0);
+    CHECK_FALSE(Schema::Unpack(bytes).connected);
 }
 
 TEST_CASE("Gyro inputs serialize in turns", "[chargerlib][struct]") {

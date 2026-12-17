@@ -32,7 +32,10 @@ void Advance(chargerlib::MotorIOSim& motor, int ticks) {
 TEST_CASE("Motor closes position and velocity loops in mechanism units", "[chargerlib][motor]") {
     FixedSupply supply{12_V};
     chargerlib::BatterySimManager battery;
-    chargerlib::MotorIOSim motor{wpi::math::DCMotor::KrakenX60(), 0.01_kg_sq_m, {.gearRatio = 10.0}, battery};
+    const auto model = wpi::math::DCMotor::KrakenX60();
+    chargerlib::MotorConfig config{.gearRatio = 10.0};
+    config.velocity.kV = model.Voltage({}, 10_tps) / 1_tps;
+    chargerlib::MotorIOSim motor{model, 0.01_kg_sq_m, config, battery};
     CHECK(Read(motor).position == 0_tr);
     CHECK(Read(motor).velocity == 0_tps);
     motor.SetPosition(2_tr);
@@ -53,7 +56,8 @@ TEST_CASE("Motor closes position and velocity loops in mechanism units", "[charg
 TEST_CASE("Motor clamps voltage and disables output", "[chargerlib][motor]") {
     FixedSupply supply{5_V};
     chargerlib::BatterySimManager battery;
-    chargerlib::MotorIOSim motor{wpi::math::DCMotor::Falcon500(), 0.01_kg_sq_m, {.gearRatio = 8.0}, battery};
+    chargerlib::MotorIOSim motor{wpi::math::DCMotor::Falcon500(), 0.01_kg_sq_m,
+        {.gearRatio = 8.0, .supplyCurrentLimit = 200_A, .statorCurrentLimit = 200_A}, battery};
     motor.SetVoltage(12_V);
     motor.Step(20_ms);
     CHECK(Read(motor).appliedVoltage == 5_V);
@@ -104,4 +108,89 @@ TEST_CASE("Motor models and gearing affect physics and live motor loads sag the 
     }
     battery.Update();
     CHECK(wpi::sim::RoboRioSim::GetVInVoltage().value() == Catch::Approx(12.0));
+}
+
+TEST_CASE("Motor limits change torque and battery draw", "[chargerlib][motor]") {
+    FixedSupply supply{12_V};
+    chargerlib::BatterySimManager battery;
+    auto sample = [&](chargerlib::MotorConfig config) {
+        chargerlib::MotorIOSim motor{wpi::math::DCMotor::KrakenX60(), 0.01_kg_sq_m, config, battery};
+        motor.SetVoltage(12_V);
+        motor.Step(20_ms);
+        return Read(motor);
+    };
+    const auto baseline = sample({});
+    const auto statorLimited = sample({.statorCurrentLimit = 10_A});
+    const auto supplyLimited = sample({.supplyCurrentLimit = 2_A});
+    CHECK(statorLimited.velocity < baseline.velocity);
+    CHECK(supplyLimited.velocity < baseline.velocity);
+    CHECK(supplyLimited.currentDraw.value() == Catch::Approx(2.0));
+    CHECK(baseline.connected);
+    CHECK(baseline.temperature.value() == 25.0);
+    wpi::sim::RoboRioSim::SetVInVoltage(0_V);
+    const auto unpowered = sample({});
+    CHECK(unpowered.currentDraw == 0_A);
+    CHECK(unpowered.appliedVoltage == 0_V);
+    CHECK_THROWS_AS(chargerlib::MotorConfig{.supplyCurrentLimit = 0_A}.Validate(), std::invalid_argument);
+}
+
+TEST_CASE("Motor inversion preserves feedback and neutral mode controls rundown", "[chargerlib][motor]") {
+    FixedSupply supply{12_V};
+    chargerlib::BatterySimManager battery;
+    auto run = [&](bool brake) {
+        chargerlib::MotorIOSim motor{wpi::math::DCMotor::KrakenX60(), 0.01_kg_sq_m,
+            {.gearRatio = 10.0, .inverted = true, .brakeMode = brake}, battery};
+        motor.SetPosition(2_tr);
+        motor.Step(20_ms);
+        CHECK(Read(motor).appliedVoltage < 0_V);
+        CHECK(Read(motor).velocity > 0_tps);
+        Advance(motor, 250);
+        CHECK(Read(motor).position.value() == Catch::Approx(2.0).margin(0.02));
+        motor.SetVoltage(6_V);
+        Advance(motor, 20);
+        const auto initialVelocity = Read(motor).velocity;
+        motor.Disable();
+        Advance(motor, 5);
+        CHECK(Read(motor).connected);
+        CHECK(Read(motor).currentDraw == 0_A);
+        return Read(motor).velocity / initialVelocity;
+    };
+    CHECK(run(false).value() == Catch::Approx(1.0));
+    CHECK(run(true).value() < 0.9);
+}
+
+TEST_CASE("Sim uses configured gains and retains state only in the active control mode", "[chargerlib][motor]") {
+    FixedSupply supply{12_V};
+    chargerlib::BatterySimManager battery;
+    chargerlib::MotorConfig config;
+    config.velocity.kP = {};
+    config.velocity.kI = decltype(config.velocity.kI){0.5};
+    config.velocity.kD = decltype(config.velocity.kD){0.1};
+    chargerlib::MotorIOSim motor{wpi::math::DCMotor::KrakenX60(), 0.01_kg_sq_m, config, battery};
+    motor.SetVelocity(2_tps);
+    motor.Step(20_ms);
+    CHECK(Read(motor).appliedVoltage.value() == Catch::Approx(0.02));
+    motor.SetVelocity(2_tps);
+    motor.Step(20_ms);
+    CHECK(Read(motor).appliedVoltage > 0.02_V);
+    motor.Disable();
+    const double error = (2_tps - Read(motor).velocity).value();
+    motor.SetVelocity(2_tps);
+    motor.Step(20_ms);
+    CHECK(Read(motor).appliedVoltage.value() == Catch::Approx(0.5 * error * 0.02));
+}
+
+TEST_CASE("Sim does not accumulate integral error against a saturated output", "[chargerlib][motor]") {
+    FixedSupply supply{0_V};
+    chargerlib::BatterySimManager battery;
+    chargerlib::MotorConfig config;
+    config.velocity.kI = decltype(config.velocity.kI){1.0};
+    chargerlib::MotorIOSim motor{wpi::math::DCMotor::KrakenX60(), 0.01_kg_sq_m, config, battery};
+    motor.SetVelocity(8_tps);
+    Advance(motor, 100);
+    CHECK(Read(motor).velocity == 0_tps);
+    wpi::sim::RoboRioSim::SetVInVoltage(12_V);
+    motor.SetVelocity(1_tps);
+    motor.Step(20_ms);
+    CHECK(Read(motor).appliedVoltage.value() == Catch::Approx(0.22));
 }
