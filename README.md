@@ -1,5 +1,7 @@
 # 2027-TEMPLATE · Charger Robotics
 
+**New to Team 7174? [Start here: copy your first subsystem in 5 minutes](examples/START_HERE.md).**
+
 Owned and maintained by **FRC Team 7174 (Charger Robotics)**.
 
 This C++23 robot template uses SystemCore, Phoenix Tuner X swerve, PathPlanner and [ChargerLib](ChargerLib/README.md). **Team 7174 is the checked-in default. No competition auto is installed.** Treat the drivetrain configuration as robot-specific, not as a safe default for another chassis.
