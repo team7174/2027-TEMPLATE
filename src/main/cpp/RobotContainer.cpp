@@ -11,7 +11,7 @@
 #include "wpi/tunables/Tunables.hpp"
 #include "pathplanner/lib/auto/AutoBuilder.h"
 
-RobotContainer::RobotContainer()
+RobotContainer::RobotContainer(chargerlib::BatterySimManager& battery) : batterySim{battery}
 {
     autoChooser = pathplanner::AutoBuilder::buildAutoChooser(robot::kDefaultAuto);
     wpi::tunables::Publish("Auto Mode", autoChooser);

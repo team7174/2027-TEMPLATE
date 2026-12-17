@@ -10,7 +10,7 @@
 #include "wpi/commands2/CommandScheduler.hpp"
 #include "wpi/hardware/bus/CANPort.hpp"
 
-Robot::Robot() {
+Robot::Robot() : container{batterySim} {
     if (IsSimulation()) {
         driveLoad.emplace(batterySim.Register([this] {
             return robot::DriveSupplyCurrent(container.drivetrain.GetModules());

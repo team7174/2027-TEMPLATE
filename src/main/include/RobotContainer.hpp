@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "chargerlib/core/BatterySimManager.hpp"
 #include "wpi/commands2/CommandPtr.hpp"
 #include "wpi/commands2/button/CommandXboxController.hpp"
 #include "wpi/tunables/Selectable.hpp"
@@ -33,11 +34,14 @@ public:
     subsystems::CommandSwerveDrivetrain drivetrain{TunerConstants::CreateDrivetrain()};
 
 private:
+    chargerlib::BatterySimManager& batterySim;
+    // Declare subsystems here, e.g. subsystems::ExampleIntakeSubsystem intake{batterySim};
+
     /* Path follower */
     wpi::tunables::Selectable<wpi::cmd::Command *> autoChooser;
 
 public:
-    RobotContainer();
+    explicit RobotContainer(chargerlib::BatterySimManager& batterySim);
 
     wpi::cmd::Command *GetAutonomousCommand();
 

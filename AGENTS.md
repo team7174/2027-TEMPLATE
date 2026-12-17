@@ -6,18 +6,34 @@ See `README.md` for setup, deployment and bench checks.
 ## Project layout and starters
 
 - Read `examples/START_HERE.md` before adding a subsystem or custom IO.
-  Copy the appropriate starter; keep the originals intact for tests:
-  - `examples/ExampleIntakeSubsystem.hpp` — rollers and hold-to-run commands.
-  - `examples/ExamplePivotSubsystem.hpp` — profiled motion and limits.
-  - `examples/ExampleCustomSensorIO.hpp` — custom inputs and simulation.
+  Copy the `.hpp` from `examples/include/subsystems/` and matching `.cpp`
+  from `examples/cpp/subsystems/`. Keep the originals intact for tests:
+  - `ExampleIntakeSubsystem` — rollers and hold-to-run commands.
+  - `ExamplePivotSubsystem` — profiled motion and limits.
+  - `ExampleCustomSensorIO` — custom inputs and simulation.
+  - `ExampleSuperstructureSubsystem` — coordinated requests and interlocks.
+  - `ExampleVisionSubsystem` — standard `LimelightVisionIO` + `VisionPoseFilter`
+    callback wiring to `CommandSwerveDrivetrain`. Preserve capture age across clocks.
 - Put subsystem headers in `src/main/include/subsystems/` and implementations
   in `src/main/cpp/subsystems/`. Keep season-specific commands here, not in the library.
+  Require separate `.hpp` declarations and `.cpp` definitions. Include CTRE/REV
+  vendor adapters only in `.cpp` files; own IO via interface pointers.
 - `Robot` owns lifecycle, telemetry and battery updates. `RobotContainer` owns
   composition and bindings. Bind in `ConfigureBindings()` with mode guards.
 - Follow `wpi::cmd::SubsystemBase` and return `wpi::cmd::CommandPtr` from command
   factories. Declare requirements, stop on interruption and discard disabled requests.
 - Run the scheduler before updating telemetry. Preserve autonomous cancellation
   on teleop entry and the existing chooser's no-motion option.
+
+## Coordination
+
+- When two or more subsystems interact or share interlocks, follow
+  `ExampleSuperstructureSubsystem`. Bind a `WantedState` request and let
+  `Superstructure` choose the safe `SystemState` in `Periodic()`.
+- Reserve all involved subsystems. Don't duplicate multi-subsystem `.AlongWith(...)`
+  chains or use raw override booleans in `RobotContainer`. Model overrides as states.
+- Always log `WantedState`, `SystemState`, `BlockingReason` and transitions.
+  Clear requests on disable. Check the measured goal belongs to the current request.
 
 ## Mandatory logging for every feature and action
 
@@ -40,9 +56,9 @@ See `README.md` for setup, deployment and bench checks.
 - Branch at construction with `wpi::RobotBase::IsReal()`. Construct vendor
   hardware only in the real branch. Use matching models, gearing, inertia and
   configuration in simulation; share mechanism logic across both branches.
-- Never create a second `chargerlib::BatterySimManager`. When adding a load,
-  pass `Robot`'s `batterySim` by reference through `RobotContainer` to sim IOs.
-  Update the constructor declaration, definition and call together as in the guide.
+- Never create a second `chargerlib::BatterySimManager`. `RobotContainer` already
+  receives `Robot`'s shared `BatterySimManager&` and stores it as `batterySim`.
+  Pass it to new loads in member initializers, e.g. `intake{batterySim}`.
 - Declare the battery before the container and owning IO before mechanisms.
   Retain current registrations only while their callback dependencies live.
 - `chargerlib::MotorIOSim` self-registers. Register other live supply currents

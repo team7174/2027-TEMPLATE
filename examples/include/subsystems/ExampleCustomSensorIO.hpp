@@ -9,8 +9,6 @@
 
 #include "chargerlib/core/StructLogger.hpp"
 #include "wpi/commands2/SubsystemBase.hpp"
-#include "wpi/framework/RobotBase.hpp"
-#include "wpi/hardware/discrete/DigitalInput.hpp"
 #include "wpi/util/struct/Struct.hpp"
 
 namespace example_sensor {
@@ -48,39 +46,11 @@ struct IO {
     virtual void UpdateInputs(Inputs& out) const = 0;
 };
 
-class Real final : public IO {
-public:
-    void UpdateInputs(Inputs& out) const override {
-        // EDIT HERE: replace with your device reads. These switches read false
-        // when blocked, so ! turns each reading into a positive answer.
-        out = {!entry.Get(), !exitSwitch.Get()};
-    }
-private:
-    wpi::DigitalInput entry{0}, exitSwitch{1}; // EDIT HERE: digital ports, not CAN IDs
-};
-
-class Sim final : public IO {
-public:
-    // Tests control the pretend switches without opening any hardware ports.
-    void Set(Inputs value) { sample = value; }
-    void UpdateInputs(Inputs& out) const override { out = sample; }
-private:
-    Inputs sample;
-};
-
 class ExampleCustomSensorIO final : public wpi::cmd::SubsystemBase {
 public:
-    ExampleCustomSensorIO() {
-        if (wpi::RobotBase::IsReal()) device = std::make_unique<Real>();
-        else device = std::make_unique<Sim>();
-    }
-    void SetSimInputs(Inputs value) {
-        if (!wpi::RobotBase::IsReal()) static_cast<Sim&>(*device).Set(value);
-    }
-    void Periodic() override {
-        device->UpdateInputs(inputs); // Read once so decisions and logs agree.
-        logger.Log(inputs); // Sends this snapshot to NetworkTables and the log file.
-    }
+    ExampleCustomSensorIO();
+    void SetSimInputs(Inputs value);
+    void Periodic() override;
     const Inputs& GetInputs() const { return inputs; }
 private:
     std::unique_ptr<IO> device;

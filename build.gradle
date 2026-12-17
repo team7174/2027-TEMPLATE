@@ -91,9 +91,11 @@ model {
             sources.cpp {
                 source {
                     srcDir 'src/test/cpp'
+                    srcDir 'examples/cpp'
                     include '**/*.cpp'
                 }
                 exportedHeaders {
+                    srcDir 'examples/include'
                     srcDir 'ChargerLib/include'
                 }
             }

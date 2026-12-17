@@ -1,6 +1,11 @@
-#include "../../../examples/ExampleIntakeSubsystem.hpp"
-#include "../../../examples/ExamplePivotSubsystem.hpp"
-#include "../../../examples/ExampleCustomSensorIO.hpp"
+#include "subsystems/ExampleIntakeSubsystem.hpp"
+#include "subsystems/ExamplePivotSubsystem.hpp"
+#include "subsystems/ExampleCustomSensorIO.hpp"
+#include "subsystems/ExampleSuperstructureSubsystem.hpp"
+#include "subsystems/ExampleVisionSubsystem.hpp"
+#include "wpi/nt/BooleanTopic.hpp"
+#include "wpi/nt/StringTopic.hpp"
+#include "wpi/framework/RobotBase.hpp"
 
 #include <array>
 #include <cmath>
@@ -54,6 +59,151 @@ struct Desktop {
     }
 };
 }  // namespace
+
+TEST_CASE("Examples: coordinated requests interlock, interrupt and forget disabled actions", "[examples]") {
+    using Coordinator = subsystems::ExampleSuperstructureSubsystem;
+    using Wanted = Coordinator::WantedState;
+    using State = Coordinator::SystemState;
+    Desktop desktop;
+    PivotDisplay display;
+    subsystems::ExampleIntakeSubsystem intake{desktop.battery};
+    subsystems::ExamplePivotSubsystem pivot{desktop.battery};
+    Coordinator coordinator{intake, pivot};
+    auto reason = display.nt.GetStringTopic("/Subsystems/Superstructure/BlockingReason").Subscribe("");
+    auto transition = display.nt.GetStringTopic("/Subsystems/Superstructure/SystemTransition").Subscribe("");
+    auto tick = [&] {
+        pivot.Periodic();
+        coordinator.Periodic();
+        intake.Periodic();
+        pivot.SimulationPeriodic();
+        intake.SimulationPeriodic();
+        desktop.battery.Update();
+    };
+    auto score = coordinator.ScoreWhenReadyCommand();
+    SECTION("startup before the first encoder sample") {
+        score.get()->Initialize();
+        coordinator.Periodic();
+        intake.Periodic();
+        CHECK(coordinator.State() == State::kPreparingToScore);
+        CHECK(reason.Get() == "PivotNotCalibrated");
+        CHECK(intake.State().mode == chargerlib::RollerMode::Disabled);
+        score.get()->End(true);
+        tick();
+        CHECK(pivot.IsCalibrated());
+        CHECK(coordinator.State() == State::kIdle);
+    }
+    SECTION("score only after reaching the requested angle") {
+        tick();
+        score.get()->Initialize();
+        tick();
+        REQUIRE(coordinator.State() == State::kPreparingToScore);
+        for (int i = 0; i < 250 && !pivot.State().atGoal; ++i) {
+            REQUIRE(coordinator.BlockingReason() == "WaitingForPivot");
+            REQUIRE(intake.State().mode == chargerlib::RollerMode::Disabled);
+            tick();
+        }
+        REQUIRE(pivot.State().atGoal);
+        CHECK(coordinator.State() == State::kScoring);
+        CHECK(transition.Get() == "PreparingToScore -> Scoring");
+        CHECK(reason.Get() == "None");
+        CHECK(intake.State().mode == chargerlib::RollerMode::Velocity);
+        score.get()->End(true);
+        CHECK(intake.State().mode == chargerlib::RollerMode::Disabled);
+        CHECK(pivot.State().activeMode == chargerlib::ProfiledMode::Disabled);
+    }
+    SECTION("manual feed releases to idle") {
+        auto feed = coordinator.RequestStateCommand(Wanted::kManualFeed);
+        feed.get()->Initialize();
+        tick();
+        CHECK(coordinator.State() == State::kManualFeeding);
+        CHECK(intake.State().mode == chargerlib::RollerMode::Velocity);
+        CHECK(pivot.State().activeMode == chargerlib::ProfiledMode::Disabled);
+        feed.get()->End(true);
+        CHECK(coordinator.State() == State::kIdle);
+        CHECK(intake.State().mode == chargerlib::RollerMode::Disabled);
+    }
+    SECTION("disable clears the request even before scheduler cancellation") {
+        auto collect = coordinator.RequestStateCommand(Wanted::kIntake);
+        collect.get()->Initialize();
+        tick();
+        tick();
+        REQUIRE(coordinator.State() == State::kIntaking);
+        REQUIRE(pivot.State().goalPosition == pivot.stowAngle);
+        DS::SetEnabled(false);
+        DS::NotifyNewData();
+        tick();
+        CHECK(coordinator.Wanted() == Wanted::kIdle);
+        CHECK(coordinator.State() == State::kIdle);
+        CHECK(reason.Get() == "Disabled");
+        CHECK(intake.State().mode == chargerlib::RollerMode::Disabled);
+        CHECK(pivot.State().activeMode == chargerlib::ProfiledMode::Disabled);
+        DS::SetEnabled(true);
+        DS::NotifyNewData();
+        collect.get()->Execute();
+        tick();
+        CHECK(coordinator.Wanted() == Wanted::kIdle);
+        CHECK(coordinator.State() == State::kIdle);
+        CHECK(reason.Get() == "None");
+        collect.get()->End(true);
+    }
+}
+
+TEST_CASE("Examples: MegaTag2 seeds orientation, rejects bad frames and recovers", "[examples]") {
+    using Vision = subsystems::ExampleVisionSubsystem;
+    auto camera = std::make_unique<chargerlib::VisionIOSim>();
+    auto* sim = camera.get();
+    sim->SetConnected(true);
+    chargerlib::MegaTag2Estimate frame{{2_m, 3_m, wpi::math::Rotation2d{30_deg}}, 9.9_s, 2, 2_m, 0.5};
+    sim->SetMegaTag2(frame);
+    Vision::Motion motion{{1_m, 1_m, wpi::math::Rotation2d{90_deg}}, 0.25_tps};
+    int calls = 0;
+    Vision vision{std::move(camera), [&] { return motion; }, [&](auto pose, auto time, auto noise) {
+        ++calls;
+        CHECK(pose == frame.pose);
+        CHECK(time == frame.timestamp);
+        CHECK(noise[0] == noise[1]);
+        for (double sigma : noise) {
+            CHECK(std::isfinite(sigma));
+            CHECK(sigma > 0);
+        }
+    }, [] { return 10_s; }};
+    auto nt = wpi::nt::NetworkTableInstance::GetDefault();
+    auto reason = nt.GetStringTopic("/Subsystems/Vision/RejectionReason").Subscribe("");
+    auto accepted = nt.GetBooleanTopic("/Subsystems/Vision/Accepted").Subscribe(false);
+    auto connected = nt.GetBooleanTopic("/Subsystems/Vision/Connected").Subscribe(false);
+    auto filtered = nt.GetStructTopic<wpi::math::Pose2d>("/Subsystems/Vision/FilteredPose").Subscribe({});
+    vision.Periodic();
+    REQUIRE(calls == 1);
+    REQUIRE(sim->GetLastRobotOrientation());
+    CHECK(sim->GetLastRobotOrientation()->yaw == 0.25_tr);
+    CHECK(sim->GetLastRobotOrientation()->yawRate == motion.yawRate);
+    CHECK(accepted.Get());
+    CHECK(filtered.Get() == frame.pose);
+    vision.Periodic();
+    CHECK(reason.Get() == "DuplicateTimestamp");
+    motion.yawRate = 3_tps;
+    vision.Periodic();
+    CHECK(reason.Get() == "ExcessiveYawRate");
+    motion.yawRate = 0_tps;
+    sim->SetMegaTag2({});
+    vision.Periodic();
+    CHECK(reason.Get() == "NoTags");
+    frame.timestamp = 9.95_s;
+    sim->SetMegaTag2(frame);
+    sim->SetConnected(false);
+    vision.Periodic();
+    CHECK(vision.DisconnectAlert());
+    CHECK_FALSE(connected.Get());
+    CHECK_FALSE(accepted.Get());
+    CHECK(reason.Get() == "Disconnected");
+    REQUIRE(calls == 1);
+    sim->SetConnected(true);
+    vision.Periodic();
+    CHECK_FALSE(vision.DisconnectAlert());
+    CHECK(connected.Get());
+    CHECK(reason.Get() == "None");
+    CHECK(calls == 2);
+}
 
 TEST_CASE("Examples: intake spins and stops on release or stop command", "[examples]") {
     REQUIRE_FALSE(wpi::RobotBase::IsReal());

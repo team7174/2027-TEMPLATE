@@ -61,8 +61,10 @@ Connect AdvantageScope over NT4 to the running simulator on localhost or to the 
 
 ## Add a subsystem
 
+See the [Kickoff Day-1 Hardware Checklist](examples/START_HERE.md#kickoff-day-1-hardware-checklist). Copy the matching `.hpp` and `.cpp` from `examples/include/subsystems/` and `examples/cpp/subsystems/`. Starter 4 coordinates interacting mechanisms; Starter 5 connects Limelight vision to swerve.
+
 1. Define the subsystem's commands, disabled behavior, limits, and a unique telemetry root. Add a header and implementation in the two `subsystems/` directories. Keep hardware selection out of the mechanism.
-2. Wire ownership in `RobotContainer`. Its current constructor takes **no arguments**. To share the existing battery, pass `Robot`'s `batterySim` into the container and on to the subsystem by reference, updating declaration, definition and initialization together. Keep the battery declared before the container, IO before mechanisms, and registrations after the objects they read.
+2. `RobotContainer` already receives `Robot`'s shared `BatterySimManager&` and stores it as `batterySim`. Declare new loads below that reference, e.g. `subsystems::ExampleIntakeSubsystem intake{batterySim};`. Keep IO before mechanisms and registrations after the objects they read.
 3. Branch at construction with `wpi::RobotBase::IsReal()`. Create the appropriate vendor adapter on hardware and `MotorIOSim` with the matching model, inertia, `MotorConfig` and shared manager on desktop. Store the owning IO and retain a non-owning simulation pointer only for the simulated branch. See [Intake](ChargerLib/README.md#hardware-and-simulation-wiring).
 4. In subsystem periodic, advance profiles with elapsed seconds and call roller `Periodic()` even when disabled. Stop on interruption; require a fresh command after a fault. Bind commands in `ConfigureBindings()` with subsystem requirements and mode guards.
 5. Step each plant once per simulation interval before the robot-wide `batterySim.Update()`. `MotorIOSim` registers itself. Other plants need one retained `BatterySimManager::Registration` reading live supply amps. `Robot` already registers drive and steer via `robot::DriveSupplyCurrent`; do not count them twice or write battery voltage yourself.

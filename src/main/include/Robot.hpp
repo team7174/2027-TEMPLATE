@@ -33,7 +33,7 @@ public:
 
 private:
     wpi::cmd::Command *autonomousCommand = nullptr;
-    chargerlib::BatterySimManager batterySim;
+    chargerlib::BatterySimManager batterySim; // Outlives all loads in the container.
     chargerlib::TelemetryManager telemetry;
     RobotContainer container;
 
