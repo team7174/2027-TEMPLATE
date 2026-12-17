@@ -1,0 +1,114 @@
+# 2027-TEMPLATE · Charger Robotics
+
+Owned and maintained by **FRC Team 7174 (Charger Robotics)**.
+
+This C++23 robot template uses SystemCore, Phoenix Tuner X swerve, PathPlanner and [ChargerLib](ChargerLib/README.md). **Team 7174 is the checked-in default. No competition auto is installed.** Treat the drivetrain configuration as robot-specific, not as a safe default for another chassis.
+
+## First checkout
+
+1. Install Git, the WPILib 2027 C++ environment (including its JDK, Maven artifacts and SystemCore cross-toolchain), and MSVC with the Windows SDK for desktop builds. Open the project root in WPILib VS Code. Use the wrapper, not a system Gradle installation.
+2. Match `build.gradle` (GradleRIO **2027.0.0-alpha-8**). `settings.gradle` and `.wpilib/wpilib_preferences.json` use the **2027_alpha7** installer directory. On Windows the local repository is under `%PUBLIC%\wpilib\2027_alpha7\maven`. Check that it contains the Alpha 8 artifacts before troubleshooting source errors. The folder name is not the plugin version.
+3. In PowerShell:
+
+```powershell
+git clone --recurse-submodules https://github.com/team7174/2027-TEMPLATE.git
+cd 2027-TEMPLATE
+git submodule status
+.\gradlew.bat build
+```
+
+For an existing clone missing library headers, run `git submodule update --init --recursive` from the root. After pulling a new parent revision, repeat that command with a clean submodule to match its pin.
+
+### Team and deployment
+
+The checked-in `teamNumber` in `.wpilib/wpilib_preferences.json` is **7174**. Adopting teams can change that setting in their own checkout or override it **on each invocation**. Replace `<TEAM_NUMBER>` (including the brackets) with your team number in `.\gradlew.bat build -PteamNumber=<TEAM_NUMBER>`. A build override does not carry over to deploy. Verify the Driver Station team, target robot and network before deploying.
+
+After bench review, deploy with `.\gradlew.bat deploy` for the configured team or `.\gradlew.bat deploy -PteamNumber=<TEAM_NUMBER>` for an override. The target uses the default SystemCore hostname for that team. Static deployment copies `src/main/deploy/` to `/home/systemcore/deploy`. **`deleteOldFiles = true` removes obsolete files there**, including old autos and files placed only on the controller. Back up anything needed and keep the reviewed source of truth in the project.
+
+## Where changes belong
+
+| Location | Ownership and use |
+| --- | --- |
+| `src/main/include/` and `src/main/cpp/` | Edit `Robot.hpp` / `Robot.cpp` for lifecycle and `RobotContainer.hpp` / `RobotContainer.cpp` for composition and bindings. `RobotSupport.hpp` holds shared helpers and the default auto name. |
+| `src/main/include/generated/TunerConstants.hpp`, `src/main/cpp/generated/TunerConstants.cpp` | Tuner X output. Regenerate as a pair instead of hand-editing. Keep `tuner-project.json` with the chassis configuration. |
+| `src/main/include/subsystems/CommandSwerveDrivetrain.hpp`, `src/main/cpp/subsystems/CommandSwerveDrivetrain.cpp` | Tuner-derived drivetrain with PathPlanner integration. Review and merge rather than overwrite. Add team subsystems alongside it. |
+| `src/main/include/SwerveTelemetry.hpp`, `src/main/cpp/SwerveTelemetry.cpp` | Swerve telemetry integration; keep the callback and its owner's lifetime together. |
+| `src/main/deploy/` | Static robot files, including PathPlanner settings, navgrid and the autos directory. |
+| `src/test/cpp/`, `src/test/resources/` | Catch2 tests and non-deployed fixtures. `main.cpp` in the test directory initializes HAL for test runs. |
+| `ChargerLib/` | Separate Git repository. The build compiles its `src/` and exposes its `include/`. Keep season-specific commands and wiring in this robot project. |
+| `vendordeps/` | Dependency manifests shared by robot and tests. Change deliberately, not as part of Tuner regeneration. |
+
+## Daily workflow
+
+Run these separately from the root. Exit simulation before rebuilding or replacing binaries.
+
+```powershell
+.\gradlew.bat build
+.\gradlew.bat simulateNative
+```
+
+`build` assembles and tests. Look for both desktop Debug and Release Catch2 results; `GoogleTestExe` in a Gradle task name is the suite wiring, not the test framework. `UP-TO-DATE` is not a fresh run. Check `linkWpilibUserProgramLinuxsystemcoreDebugExecutable` and `linkWpilibUserProgramLinuxsystemcoreReleaseExecutable` for the target binaries. Use `.\gradlew.bat tasks --all` to inspect the local task names.
+
+Desktop support and the simulation GUI are enabled; debug simulation defaults off. Driver Station support is available but not enabled by default. Start disabled, assign the simulated controller to port 0 and check transitions through autonomous, teleop and disabled. The default drive command zeros velocity outside teleop. In teleop, A brakes, B points modules, D-pad up/down requests straight travel and left bumper reseeds heading. **View/Menu plus X/Y invokes SysId**; review or remove those bindings before driver practice.
+
+### See what happened
+
+Connect AdvantageScope over NT4 to the running simulator on localhost or to the robot on the team network. For offline review, open a saved `.wpilog` from the run. Match `/ChargerLib/Build/` metadata to the binary (Git fields may be `unknown`). Plot `/ChargerLib/Robot/Disabled`, `/ChargerLib/Match/TimeSeconds` and `/ChargerLib/Power/BatteryVolts` together. Compare a mechanism's `State` with its `MotorInputs` under the telemetry root you configured. NT logging may also show an NT-prefixed copy.
+
+`Robot` starts `TelemetryManager` with `CAN_S0` in simulation and no power-distribution port on hardware. Do not expect `/ChargerLib/Power/ChannelAmps` on the real robot until you verify the wiring and opt in. Keep a single `TunableNumber` per key, enable tuning only for deliberate tests, bound `Get()` and apply units before use. It does not rewrite stored motor gains. Update a persistent `ConnectionAlertMonitor` with each device's unique name and `connected` flag every cycle, including reconnects. See the [compiled examples](ChargerLib/README.md#build-tuning-and-device-health).
+
+## Add a subsystem
+
+1. Define the subsystem's commands, disabled behavior, limits, and a unique telemetry root. Add a header and implementation in the two `subsystems/` directories. Keep hardware selection out of the mechanism.
+2. Wire ownership in `RobotContainer`. Its current constructor takes **no arguments**. To share the existing battery, pass `Robot`'s `batterySim` into the container and on to the subsystem by reference, updating declaration, definition and initialization together. Keep the battery declared before the container, IO before mechanisms, and registrations after the objects they read.
+3. Branch at construction with `wpi::RobotBase::IsReal()`. Create the appropriate vendor adapter on hardware and `MotorIOSim` with the matching model, inertia, `MotorConfig` and shared manager on desktop. Store the owning IO and retain a non-owning simulation pointer only for the simulated branch. See [Intake](ChargerLib/README.md#hardware-and-simulation-wiring).
+4. In subsystem periodic, advance profiles with elapsed seconds and call roller `Periodic()` even when disabled. Stop on interruption; require a fresh command after a fault. Bind commands in `ConfigureBindings()` with subsystem requirements and mode guards.
+5. Step each plant once per simulation interval before the robot-wide `batterySim.Update()`. `MotorIOSim` registers itself. Other plants need one retained `BatterySimManager::Registration` reading live supply amps. `Robot` already registers drive and steer via `robot::DriveSupplyCurrent`; do not count them twice or write battery voltage yourself.
+6. Add Catch2 cases under `src/test/cpp/` for normal behavior, disable/re-enable, disconnect, invalid measurements and limits. Run the build, simulate the bindings and inspect telemetry before bench testing.
+
+To retire a subsystem, remove bindings, auto events and commands first. Remove callbacks and current registrations before their owners, then remove construction, sources and obsolete tests. Keep shared infrastructure used by other mechanisms. Rebuild and check that no stale command or dashboard selection still references it.
+
+## Install a competition autonomous routine
+
+1. Check `src/main/deploy/pathplanner/settings.json` against the actual robot and review `navgrid.json`. `CommandSwerveDrivetrain::ConfigureAutoBuilder()` loads GUI settings and configures the builder when the drivetrain is constructed.
+2. Save reviewed `.auto` files in `src/main/deploy/pathplanner/autos/` and create `src/main/deploy/pathplanner/paths/` for the referenced `.path` files. Keep `autos/` present even when empty of autos. Resolve all event commands before building the chooser.
+3. `RobotContainer` already calls `pathplanner::AutoBuilder::buildAutoChooser(robot::kDefaultAuto)` and publishes `Auto Mode` with `wpi::tunables::Publish`. Do not add a second chooser. Leave `robot::kDefaultAuto` in `src/main/include/RobotSupport.hpp` empty for no motion, or set it to a reviewed auto name without `.auto`. Restart the program to rebuild the selection list.
+4. Select the routine while disabled. `GetAutonomousCommand()` returns the selection; `AutonomousInit()` schedules a non-null command and `TeleopInit()` cancels it. Verify start pose, field orientation, alliance handling, events, interruption and the no-motion option in sim before deploying.
+
+The examples `Tests.path`, `autos/Tests.auto` and `paths/SimplePath.path` are under **`src/test/resources/pathplanner/`**, not the deploy tree. Removing a competition auto means dropping its chooser default if applicable and deleting only paths no other routine references. Redeploy to clear old files.
+
+## Maintain dependencies and generated code
+
+**Vendordeps.** The checkout includes `CommandsV2.json`, `PathplannerLibSystemCoreAlpha.json` (2027.0.0-alpha-4.1), `Phoenix6-26.70.0-alpha-2.json` and `REVLib.json` (2027.0.0-alpha-9). Add the manufacturer's compatible SystemCore C++ manifest through WPILib vendor dependency management, review the resulting JSON and check desktop libraries too. Replace obsolete versions rather than keeping duplicates. Build both platforms before using a new API.
+
+- **CTRE only:** remove or migrate `src/test/cpp/REVAdaptersTest.cpp` and any team SPARK consumers before removing `REVLib.json`. Unincluded ChargerLib adapter headers can stay.
+- **REV only:** first replace Phoenix swerve, generated constants, swerve telemetry, drive commands, PathPlanner callbacks and the drive-current hook as a unit. Migrate `CTREAdaptersTest.cpp` and `CTRESensorAdaptersTest.cpp` under `src/test/cpp/`. Search the whole robot and tests for remaining Phoenix references before dropping the manifest. Changing a mechanism's motor alone is insufficient.
+- **No PathPlanner:** replace chooser construction and selection with a safe autonomous policy, remove drivetrain builder integration and related dependencies, then remove unused deploy assets and the manifest. Preserve autonomous cancellation. Keep Commands V2 while using the command scheduler.
+
+**Update ChargerLib.** Start with clean working trees. Run `git -C ChargerLib fetch --tags`, inspect `git -C ChargerLib tag --list` and review changes against the current pin. Use `git -C ChargerLib switch --detach v2027.0.0-kickoff` as a syntax example, substituting the reviewed tag or SHA. Run the full build and simulation, inspect `git diff --submodule=log`, then record the tested gitlink in the parent review. A submodule checkout alone does not update teammates. To return to the parent's pin with a clean submodule, run `git submodule update --init --recursive`.
+
+To replace the library entirely, migrate `Robot` telemetry, battery aggregation and all library consumers/tests first. Remove its source and header roots from the robot and test build configuration, then retire the gitlink and `.gitmodules` entry after preserving any local library work. Verify a fresh recursive clone.
+
+**Regenerate swerve safely.** Save a clean baseline and generate into a separate directory with Phoenix Tuner X. Check module order, bus, IDs, gear ratios, wheel dimensions, offsets, inversion and gyro orientation. Diff against the two generated constants files and merge other changes selectively. Never replace the entire robot tree with the export. Confirm:
+
+- `RobotContainer` constructs the telemetry logger before the drivetrain, registers telemetry, retains mode guards and publishes the chooser after builder configuration.
+- `Robot` retains simulation-only `driveLoad`, `telemetry.Start`, scheduler then `telemetry.Update()` in `RobotPeriodic`, and exactly one `batterySim.Update()` in `SimulationPeriodic`.
+- The test entry-point guard, autonomous scheduling, teleop cancellation and utility cancellation remain intact. Rebuild and simulate before powering the changed chassis.
+
+## Bench commissioning
+
+- [ ] Secure the robot with wheels clear and mechanisms supported. Verify team, firmware, CAN buses, unique IDs, DIO channels, controller ports and emergency disable access.
+- [ ] Check module order, absolute readings, inversion, gyro sign and measured output units before low-power motion. Confirm current limits for each controller type.
+- [ ] At mechanical zero record the pivot encoder reading after sensor configuration. Set `absoluteZeroOffset` once. Check startup calibration, soft limits, cross-check failure and fresh-command recovery. Software limits do not stop inertia.
+- [ ] If using vision, verify Limelight firmware, NT4 server/team and camera name, heartbeat progress, camera transform, field frame, yaw sign and capture age. Confirm malformed MT2 is rejected.
+- [ ] Check simulated load and voltage sag against expected supply current. On hardware inspect battery condition, connectors and voltage under controlled load. Exercise disconnect alerts and recovery safely, with outputs disabled.
+
+## Before every match
+
+- [ ] Confirm team, deployed build, charged battery, secure connections and no unexplained alerts.
+- [ ] Verify joystick assignment, heading, mechanism zero and calibration. Disable tuning and unintended characterization bindings.
+- [ ] Confirm alliance, starting location and `Auto Mode` with the drive team; use no motion if uncertain. Check the disabled state and live telemetry before handing off.
+
+## Licenses
+
+Charger Robotics contributions use the [MIT License](LICENSE). See also [ChargerLib's license](ChargerLib/LICENSE) and the retained [WPILib BSD notice](WPILib-License.md). WPILib, vendor SDKs and other third-party components remain subject to their own licenses and attribution requirements.
