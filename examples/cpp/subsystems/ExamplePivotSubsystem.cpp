@@ -55,8 +55,8 @@ ExamplePivotSubsystem::~ExamplePivotSubsystem() = default;
 void ExamplePivotSubsystem::Periodic() {
     using namespace wpi::units::literals;
     pivot->Periodic(20_ms); // Reads both sensors and moves the target one step.
-    alerts.Update("Pivot motor disconnected", pivot->GetInputs().connected);
-    alerts.Update("Pivot angle not calibrated", pivot->IsCalibrated());
+    alerts.Update("Pivot motor", pivot->GetInputs().connected);
+    calibrationAlert.Set(!IsCalibrated());
     wpi::telemetry::Log("ExamplePivot", canvas);
 }
 

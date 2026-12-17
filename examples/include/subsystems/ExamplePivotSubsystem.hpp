@@ -9,6 +9,7 @@
 #include "wpi/commands2/CommandPtr.hpp"
 #include "wpi/commands2/SubsystemBase.hpp"
 #include "wpi/smartdashboard/Mechanism2d.hpp"
+#include "wpi/util/Alert.hpp"
 
 namespace subsystems {
 class ExamplePivotSubsystem final : public wpi::cmd::SubsystemBase {
@@ -31,6 +32,8 @@ private:
     // subtracts this once; don't also subtract it in the CANcoder settings.
     static constexpr wpi::units::turn_t zeroReading{0.125};
     chargerlib::ConnectionAlertMonitor alerts;
+    wpi::util::Alert calibrationAlert{"PivotCalibration", "Pivot angle not calibrated",
+                                      wpi::util::Alert::Level::MEDIUM};
     wpi::Mechanism2d canvas{2, 2};
     std::unique_ptr<chargerlib::MotorIO> motor;
     std::unique_ptr<chargerlib::AbsoluteEncoderIO> encoder;

@@ -42,7 +42,7 @@ ExampleIntakeSubsystem::~ExampleIntakeSubsystem() = default;
 // WPILib calls this every loop, even when no button is pressed.
 void ExampleIntakeSubsystem::Periodic() {
     roller->Periodic();
-    alerts.Update("Intake motor disconnected", Inputs().connected);
+    alerts.Update("Intake motor", Inputs().connected);
 }
 
 void ExampleIntakeSubsystem::SimulationPeriodic() {
