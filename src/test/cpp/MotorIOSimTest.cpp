@@ -71,8 +71,12 @@ TEST_CASE("Motor clamps voltage and disables output", "[chargerlib][motor]") {
     motor.Step(20_ms);
     CHECK(Read(motor).currentDraw == 0_A);
     CHECK_THROWS_AS(motor.Step(0_s), std::invalid_argument);
+    motor.SetVoltage(3_V);
+    motor.Step(20_ms);
     CHECK_THROWS_AS(motor.SetVelocity(wpi::units::turns_per_second_t{
         std::numeric_limits<double>::infinity()}), std::invalid_argument);
+    motor.Step(20_ms);
+    CHECK(Read(motor).appliedVoltage == 0_V);
     CHECK_THROWS_AS((chargerlib::MotorIOSim{wpi::math::DCMotor::Falcon500(),
         0.01_kg_sq_m, {.gearRatio = 0.0}, battery}), std::invalid_argument);
 }

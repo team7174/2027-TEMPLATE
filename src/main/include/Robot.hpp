@@ -4,11 +4,12 @@
 
 #pragma once
 
+#include <optional>
+
 #include "RobotContainer.hpp"
 
 #include "chargerlib/core/BatterySimManager.hpp"
 #include "chargerlib/core/TelemetryManager.hpp"
-#include "ctre/phoenix6/HootAutoReplay.hpp"
 #include "wpi/commands2/CommandPtr.hpp"
 #include "wpi/framework/TimedRobot.hpp"
 
@@ -31,16 +32,11 @@ public:
     void UtilityExit() override;
 
 private:
-    ctre::phoenix6::HootReplay replay{"./logs/example.hoot"};
-
-    wpi::cmd::Command *autonomousCommand;
+    wpi::cmd::Command *autonomousCommand = nullptr;
     chargerlib::BatterySimManager batterySim;
     chargerlib::TelemetryManager telemetry;
     RobotContainer container;
 
-    /* log and replay timestamp and Driver Station data */
-    ctre::phoenix6::HootAutoReplay timeAndDSReplay = ctre::phoenix6::HootAutoReplay{}
-        .WithTimestampReplay()
-        .WithDriverStationReplay()
-        .WithJoystickReplay();
+    // Destroy the callback before its borrowed drivetrain.
+    std::optional<chargerlib::BatterySimManager::Registration> driveLoad;
 };

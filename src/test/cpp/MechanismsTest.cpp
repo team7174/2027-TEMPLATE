@@ -347,6 +347,131 @@ TEST_CASE("Pivot safely clamps, retargets, brakes and re-seeds", "[chargerlib][m
     CHECK(motor.output == RecordingMotor::Output::Disabled);
 }
 
+TEST_CASE("Active mechanisms cannot replay a request after invalid input", "[chargerlib][mechanisms]") {
+    SimEnvironment sim;
+    Logs logs;
+    RecordingMotor motor;
+    const volt_t nan{std::numeric_limits<double>::quiet_NaN()};
+    RollerMechanism roller{motor, {"/Roller", 0.1_tps}, logs.writer, logs.nt};
+    roller.SetVoltage(6_V);
+    roller.Periodic();
+    REQUIRE(motor.requested == 6);
+    CHECK_THROWS_AS(roller.SetVoltage(nan), std::invalid_argument);
+    CHECK(motor.output == RecordingMotor::Output::Disabled);
+    roller.Periodic();
+    CHECK(motor.output == RecordingMotor::Output::Disabled);
+    ProfiledPivotMechanism pivot{motor, PivotOptions(), logs.writer, logs.nt};
+    ProfiledLinearMechanism linear{motor, LinearOptions(), logs.writer, logs.nt};
+    auto verify = [&](auto& mechanism, auto target, auto badLimits) {
+        mechanism.SetVoltage(3_V);
+        mechanism.Periodic(dt);
+        REQUIRE(motor.requested == 3);
+        CHECK_THROWS_AS(mechanism.SetGoal(target, badLimits), std::invalid_argument);
+        CHECK(motor.output == RecordingMotor::Output::Disabled);
+        mechanism.Periodic(dt);
+        CHECK(motor.output == RecordingMotor::Output::Disabled);
+        mechanism.SetGoal(target);
+        mechanism.Periodic(dt);
+        CHECK_THROWS_AS(mechanism.SetVoltage(nan), std::invalid_argument);
+        CHECK(motor.output == RecordingMotor::Output::Disabled);
+    };
+    verify(pivot, 0.2_tr, ProfileConstraints{});
+    verify(linear, 0.2_m, LinearProfileConstraints{});
+}
+
+TEST_CASE("Pivot loses its frame on dropout or silent reset", "[chargerlib][mechanisms]") {
+    SimEnvironment sim;
+    Logs logs;
+    RecordingMotor motor;
+    AbsoluteEncoderIOSim encoder;
+    encoder.SetPosition(0.5_tr);
+    encoder.SetConnected(true);
+    motor.inputs.position = 0.25_tr;
+    ProfiledPivotMechanism pivot{motor, PivotOptions(), logs.writer, logs.nt, &encoder};
+    pivot.Periodic(dt);
+    REQUIRE(pivot.IsCalibrated());
+    pivot.SetVoltage(-2_V);
+    SECTION("feedback gap") { motor.inputs.connected = false; }
+    SECTION("relative jump") { motor.inputs.position = 0_tr; }
+    pivot.Periodic(dt);
+    CHECK_FALSE(pivot.IsCalibrated());
+    CHECK(motor.output == RecordingMotor::Output::Disabled);
+    motor.inputs.connected = true;
+    motor.inputs.position = 0_tr;
+    encoder.SetConnected(false);
+    pivot.Periodic(dt);
+    CHECK_FALSE(pivot.IsCalibrated());
+    encoder.SetConnected(true);
+    pivot.SetVoltage(-3_V);
+    pivot.Periodic(dt);
+    REQUIRE(pivot.IsCalibrated());
+    CHECK(motor.output == RecordingMotor::Output::Disabled);
+    CHECK(pivot.GetState().measuredPosition == 0.5_tr);
+    pivot.SetVoltage(3_V);
+    pivot.Periodic(dt);
+    CHECK(motor.requested == 0);
+}
+
+TEST_CASE("Pivot absolute limits veto even velocity-masked relative resets", "[chargerlib][mechanisms]") {
+    SimEnvironment sim;
+    for (bool upper : {false, true}) {
+        for (bool profile : {false, true}) {
+            for (double step : {0.002, 0.015, 0.060}) {
+                CAPTURE(upper, profile, step);
+                Logs logs;
+                RecordingMotor motor;
+                AbsoluteEncoderIOSim encoder;
+                encoder.SetConnected(true);
+                encoder.SetPosition(upper ? 0.5_tr : 0.75_tr);
+                motor.inputs.position = turn_t{upper ? step : -step};
+                motor.inputs.velocity = step > 0.025 ? 1_tps : 0_tps;
+                ProfiledPivotMechanism pivot{motor, PivotOptions(), logs.writer, logs.nt, &encoder};
+                pivot.Periodic(dt);
+                REQUIRE(pivot.IsCalibrated());
+                if (profile) pivot.SetGoal(upper ? 0.5_tr : -0.25_tr);
+                else pivot.SetVoltage(upper ? 3_V : -3_V);
+                pivot.Periodic(dt);
+                motor.inputs.position = 0_tr;
+                motor.inputs.velocity = 0_tps;
+                pivot.Periodic(dt);
+                CHECK_FALSE(pivot.IsCalibrated());
+                CHECK(motor.output == RecordingMotor::Output::Disabled);
+                pivot.Periodic(dt);
+                REQUIRE(pivot.IsCalibrated());
+                CHECK(motor.output == RecordingMotor::Output::Disabled);
+                pivot.SetVoltage(upper ? -2_V : 2_V);
+                pivot.Periodic(dt);
+                CHECK(motor.requested == (upper ? -2.0 : 2.0));
+            }
+        }
+    }
+}
+
+TEST_CASE("Pivot cross-check handles wrap, skew and interior disagreement", "[chargerlib][mechanisms]") {
+    SimEnvironment sim;
+    Logs logs;
+    RecordingMotor motor;
+    AbsoluteEncoderIOSim encoder;
+    encoder.SetConnected(true);
+    encoder.SetPosition(0.99_tr);
+    motor.inputs.position = -0.01_tr;
+    ProfiledPivotMechanism pivot{motor, PivotOptions(), logs.writer, logs.nt, &encoder};
+    pivot.Periodic(dt);
+    pivot.SetVoltage(2_V);
+    motor.inputs.velocity = 1_tps;
+    motor.inputs.position = 0.01_tr;
+    pivot.Periodic(dt);  // Absolute sample lags by one tick.
+    REQUIRE(pivot.IsCalibrated());
+    encoder.SetPosition(0.01_tr);
+    motor.inputs.velocity = 0_tps;
+    pivot.Periodic(dt);
+    CHECK(motor.requested == 2.0);
+    motor.inputs.position = 0_tr;
+    pivot.Periodic(dt);
+    CHECK_FALSE(pivot.IsCalibrated());
+    CHECK(motor.output == RecordingMotor::Output::Disabled);
+}
+
 TEST_CASE("Pivot requires unique calibration and a fresh command", "[chargerlib][mechanisms]") {
     SimEnvironment sim;
     Logs logs;

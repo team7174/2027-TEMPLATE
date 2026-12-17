@@ -3,6 +3,8 @@
 // the WPILib BSD license file in the root directory of this project.
 
 #include "RobotContainer.hpp"
+#include "RobotSupport.hpp"
+#include "wpi/driverstation/RobotState.hpp"
 
 #include "wpi/commands2/button/RobotModeTriggers.hpp"
 #include "wpi/commands2/Commands.hpp"
@@ -11,7 +13,7 @@
 
 RobotContainer::RobotContainer()
 {
-    autoChooser = pathplanner::AutoBuilder::buildAutoChooser("Tests");
+    autoChooser = pathplanner::AutoBuilder::buildAutoChooser(robot::kDefaultAuto);
     wpi::tunables::Publish("Auto Mode", autoChooser);
 
     ConfigureBindings();
@@ -24,6 +26,9 @@ void RobotContainer::ConfigureBindings()
     drivetrain.SetDefaultCommand(
         // Drivetrain will execute this command periodically
         drivetrain.ApplyRequest([this]() -> auto&& {
+            if (!wpi::RobotState::IsTeleop()) {
+                return drive.WithVelocityX(0_mps).WithVelocityY(0_mps).WithRotationalRate(0_tps);
+            }
             return drive.WithVelocityX(-joystick.GetLeftY() * MaxSpeed) // Drive forward with negative Y (forward)
                 .WithVelocityY(-joystick.GetLeftX() * MaxSpeed) // Drive left with negative X (left)
                 .WithRotationalRate(-joystick.GetRightX() * MaxAngularRate); // Drive counterclockwise with negative X (left)
@@ -38,17 +43,18 @@ void RobotContainer::ConfigureBindings()
         }).IgnoringDisable(true)
     );
 
-    joystick.A().WhileTrue(drivetrain.ApplyRequest([this]() -> auto&& { return brake; }));
-    joystick.B().WhileTrue(drivetrain.ApplyRequest([this]() -> auto&& {
+    auto teleop = wpi::cmd::RobotModeTriggers::Teleop();
+    (teleop && joystick.A()).WhileTrue(drivetrain.ApplyRequest([this]() -> auto&& { return brake; }));
+    (teleop && joystick.B()).WhileTrue(drivetrain.ApplyRequest([this]() -> auto&& {
         return point.WithModuleDirection(wpi::math::Rotation2d{-joystick.GetLeftY(), -joystick.GetLeftX()});
     }));
 
-    joystick.DpadUp().WhileTrue(
+    (teleop && joystick.DpadUp()).WhileTrue(
         drivetrain.ApplyRequest([this]() -> auto&& {
             return forwardStraight.WithVelocityX(0.5_mps).WithVelocityY(0_mps);
         })
     );
-    joystick.DpadDown().WhileTrue(
+    (teleop && joystick.DpadDown()).WhileTrue(
         drivetrain.ApplyRequest([this]() -> auto&& {
             return forwardStraight.WithVelocityX(-0.5_mps).WithVelocityY(0_mps);
         })
@@ -56,13 +62,13 @@ void RobotContainer::ConfigureBindings()
 
     // Run SysId routines when holding back (view)/start (menu) and X/Y.
     // Note that each routine should be run exactly once in a single log.
-    (joystick.View() && joystick.Y()).WhileTrue(drivetrain.SysIdDynamic(wpi::cmd::sysid::Direction::FORWARD));
-    (joystick.View() && joystick.X()).WhileTrue(drivetrain.SysIdDynamic(wpi::cmd::sysid::Direction::REVERSE));
-    (joystick.Menu() && joystick.Y()).WhileTrue(drivetrain.SysIdQuasistatic(wpi::cmd::sysid::Direction::FORWARD));
-    (joystick.Menu() && joystick.X()).WhileTrue(drivetrain.SysIdQuasistatic(wpi::cmd::sysid::Direction::REVERSE));
+    (teleop && joystick.View() && joystick.Y()).WhileTrue(drivetrain.SysIdDynamic(wpi::cmd::sysid::Direction::FORWARD));
+    (teleop && joystick.View() && joystick.X()).WhileTrue(drivetrain.SysIdDynamic(wpi::cmd::sysid::Direction::REVERSE));
+    (teleop && joystick.Menu() && joystick.Y()).WhileTrue(drivetrain.SysIdQuasistatic(wpi::cmd::sysid::Direction::FORWARD));
+    (teleop && joystick.Menu() && joystick.X()).WhileTrue(drivetrain.SysIdQuasistatic(wpi::cmd::sysid::Direction::REVERSE));
 
     // reset the field-centric heading on left bumper press
-    joystick.LeftBumper().OnTrue(drivetrain.RunOnce([this] { drivetrain.SeedFieldCentric(); }));
+    (teleop && joystick.LeftBumper()).OnTrue(drivetrain.RunOnce([this] { drivetrain.SeedFieldCentric(); }));
 
     drivetrain.RegisterTelemetry([this](auto const &state) { logger.Telemeterize(state); });
 }

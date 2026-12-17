@@ -38,11 +38,15 @@ TEST_CASE("Motor inputs serialize in mechanism units", "[chargerlib][struct]") {
 
 TEST_CASE("Gyro inputs serialize in turns", "[chargerlib][struct]") {
     using Schema = wpi::util::Struct<chargerlib::GyroInputs>;
-    STATIC_REQUIRE(Schema::GetSize() == 32);
-    CHECK(Schema::GetTypeName() == "ChargerLibGyroInputs");
-    CHECK(Schema::GetSchema() == "double yawTurns;double pitchTurns;double rollTurns;double yawTurnsPerSecond");
+    STATIC_REQUIRE(Schema::GetSize() == 33);
+    CHECK(Schema::GetTypeName() == "ChargerLibGyroInputsV2");
+    CHECK(Schema::GetSchema() == "double yawTurns;double pitchTurns;double rollTurns;double yawTurnsPerSecond;bool connected");
     std::array<uint8_t, Schema::GetSize()> bytes{};
-    Schema::Pack(bytes, {1.5_tr, -0.25_tr, 0.125_tr, -0.5_tps});
+    Schema::Pack(bytes, {1.5_tr, -0.25_tr, 0.125_tr, -0.5_tps, true});
+    CHECK(bytes[32] == 1);
+    CHECK(Schema::Unpack(bytes).connected);
+    bytes[32] = 0;
+    CHECK_FALSE(Schema::Unpack(bytes).connected);
     auto raw = std::span{bytes};
     CHECK(wpi::util::UnpackStruct<double>(raw.subspan(0, 8)) == 1.5);
     CHECK(wpi::util::UnpackStruct<double>(raw.subspan(8, 8)) == -0.25);
@@ -76,4 +80,14 @@ TEST_CASE("Gyro integrates unwrapped yaw and resets yaw only", "[chargerlib][gyr
     CHECK(inputs.pitch == 0.125_tr);
     CHECK(inputs.roll == -0.25_tr);
     CHECK(inputs.yawRate == -2_tps);
+    REQUIRE(inputs.connected);
+    gyro.SetConnected(false);
+    gyro.Step(0.5_s);
+    gyro.UpdateInputs(inputs);
+    CHECK_FALSE(inputs.connected);
+    CHECK(inputs.yaw == -2_tr);
+    gyro.SetConnected(true);
+    gyro.UpdateInputs(inputs);
+    CHECK(inputs.connected);
+    CHECK(inputs.yaw == -3_tr);
 }

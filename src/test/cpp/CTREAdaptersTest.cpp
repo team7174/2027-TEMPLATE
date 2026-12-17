@@ -70,4 +70,40 @@ TEST_CASE("CTRE adapters instantiate on an explicit desktop simulation bus", "[c
                     std::invalid_argument);
     CHECK_THROWS_AS(gyro.ResetYaw(wpi::units::turn_t{std::numeric_limits<double>::quiet_NaN()}),
                     std::invalid_argument);
+    CHECK_THROWS_AS(gyro.ResetYaw(wpi::units::turn_t{std::numeric_limits<double>::max()}), std::invalid_argument);
+}
+
+TEST_CASE("Failed Talon transitions disable immediately and invalidate one feedback cycle", "[ctre]") {
+    chargerlib::ctre::detail::ControlHealth health;
+    int disables = 0, reports = 0;
+    auto record = [&](bool ok, int ms) {
+        health.Record(ok, [&] { ++disables; }, [&] { ++reports; },
+            std::chrono::steady_clock::time_point{} + std::chrono::milliseconds{ms});
+    };
+    record(true, 0);
+    CHECK_FALSE(health.Failed());
+    record(false, 20);
+    CHECK(health.Failed());
+    CHECK(health.ConsumeFailure());
+    CHECK_FALSE(health.ConsumeFailure());
+    record(false, 40);
+    CHECK(disables == 2);
+    CHECK(reports == 1);
+    CHECK(health.ConsumeFailure());
+    record(false, 1020);
+    CHECK(reports == 2);
+}
+
+TEST_CASE("Phoenix samples require finite values and bounded age", "[ctre]") {
+    struct Signal {
+        wpi::units::second_t age;
+        bool IsValid() const { return true; }
+        auto GetLatency() const { return age; }
+        auto GetValue() const { return age; }
+        const Signal& GetTimestamp() const { return *this; }
+    };
+    namespace health = chargerlib::ctre::detail;
+    CHECK(health::Fresh(Signal{20_ms}));
+    CHECK_FALSE(health::Fresh(Signal{110_ms}));
+    CHECK_FALSE(health::FiniteSignals(Signal{20_ms}, Signal{wpi::units::second_t{std::numeric_limits<double>::infinity()}}));
 }

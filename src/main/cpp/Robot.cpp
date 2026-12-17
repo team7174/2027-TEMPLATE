@@ -3,6 +3,7 @@
 // the WPILib BSD license file in the root directory of this project.
 
 #include "Robot.hpp"
+#include "RobotSupport.hpp"
 
 #include <optional>
 
@@ -10,7 +11,11 @@
 #include "wpi/hardware/bus/CANPort.hpp"
 
 Robot::Robot() {
-    AddPeriodic([this] { timeAndDSReplay.Update(); }, DEFAULT_PERIOD, -1_ms);
+    if (IsSimulation()) {
+        driveLoad.emplace(batterySim.Register([this] {
+            return robot::DriveSupplyCurrent(container.drivetrain.GetModules());
+        }));
+    }
     // Hardware power logging stays opt-in until the SystemCore wiring is known.
     telemetry.Start(IsSimulation() ? std::optional{wpi::CANPort::CAN_S0} : std::nullopt);
 }
@@ -43,9 +48,7 @@ void Robot::AutonomousPeriodic() {}
 void Robot::AutonomousExit() {}
 
 void Robot::TeleopInit() {
-    if (autonomousCommand) {
-        wpi::cmd::CommandScheduler::GetInstance().Cancel(autonomousCommand);
-    }
+    robot::CancelAuto(autonomousCommand, wpi::cmd::CommandScheduler::GetInstance());
 }
 
 void Robot::TeleopPeriodic() {}

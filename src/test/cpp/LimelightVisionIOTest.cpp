@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "chargerlib/core/VisionIO.hpp"
+#include "chargerlib/core/VisionPoseFilter.hpp"
 #include "wpi/nt/ntcore_cpp.hpp"
 
 using namespace wpi::units::literals;
@@ -121,6 +122,121 @@ TEST_CASE("Limelight heartbeat progression takes priority over fallback freshnes
     CHECK(sample.connected);
     other.UpdateInputs(sample);
     CHECK_FALSE(sample.connected);
+}
+
+TEST_CASE("A fresh heartbeat cannot revive stale aiming data", "[chargerlib][vision]") {
+    LocalCamera table;
+    chargerlib::LimelightVisionIO camera{table.nt, "front"};
+    wpi::nt::PubSubOptions frames;
+    frames.keepDuplicates = true;
+    auto tv = table.nt.GetDoubleTopic("/front/tv").Publish(frames);
+    auto tx = table.nt.GetDoubleTopic("/front/tx").Publish();
+    auto ty = table.nt.GetDoubleTopic("/front/ty").Publish();
+    auto area = table.nt.GetDoubleTopic("/front/ta").Publish();
+    auto hb = table.nt.GetDoubleTopic("/front/hb").Publish();
+    const auto old = table.now - 1'000'000'000;
+    hb.Set(1, table.now);
+    tv.Set(1, old);
+    tx.Set(12, old);
+    ty.Set(3, table.now);
+    area.Set(2, table.now);
+    chargerlib::VisionInputs sample;
+    camera.UpdateInputs(sample);
+    REQUIRE(sample.connected);
+    CHECK_FALSE(sample.hasTarget);
+    tv.Set(1, table.now);
+    camera.UpdateInputs(sample);
+    CHECK_FALSE(sample.hasTarget);
+    CHECK(sample.tx == 0_deg);
+    tx.Set(10, table.now);
+    camera.UpdateInputs(sample);
+    CHECK(sample.hasTarget);
+    CHECK(sample.tx == 10_deg);
+}
+
+TEST_CASE("Only missing or stale MT2 permits slow MT1 fallback", "[chargerlib][vision]") {
+    using namespace chargerlib;
+    LocalCamera table;
+    LimelightVisionIO camera{table.nt, "front"};
+    auto first = table.nt.GetDoubleArrayTopic("/front/botpose_wpiblue").Publish();
+    auto second = table.nt.GetDoubleArrayTopic("/front/botpose_orb_wpiblue").Publish();
+    std::array<double, 11> frame{2,3,0,0,0,0,5,2,0,2,0.3};
+    first.Set(frame, table.now);
+    VisionInputs inputs;
+    camera.UpdateInputs(inputs);
+    VisionPoseFilter filter{{.maxX = 16_m, .maxY = 8_m}};
+    const auto now = wpi::units::second_t{static_cast<double>(wpi::nt::Now()) * 1e-9};
+    constexpr auto mode = VisionFilterMode::EnabledTracking;
+    CHECK(filter.Evaluate(inputs, 3_tps, mode, now).reason == VisionRejectReason::ExcessiveYawRate);
+    CHECK(filter.Evaluate(inputs, 0_tps, mode, now + 1_s).reason == VisionRejectReason::StaleTimestamp);
+    REQUIRE(filter.Evaluate(inputs, 0_tps, mode, now).measurement);
+    filter.Reset();
+    frame[0] = std::numeric_limits<double>::quiet_NaN();
+    second.Set(frame, table.now);
+    camera.UpdateInputs(inputs);
+    CHECK(filter.Evaluate(inputs, 0_tps, mode, now).reason == VisionRejectReason::MalformedMegaTag2);
+    CHECK_FALSE(filter.Evaluate(inputs, 3_tps, mode, now).measurement);
+    CHECK_FALSE(filter.GetLastAcceptedTimestamp());
+}
+
+TEST_CASE("Malformed MT2 cannot masquerade as absent or no tags", "[chargerlib][vision]") {
+    using namespace chargerlib;
+    LocalCamera table;
+    LimelightVisionIO camera{table.nt, "front"};
+    constexpr auto path = "/front/botpose_orb_wpiblue";
+    auto first = table.nt.GetDoubleArrayTopic("/front/botpose_wpiblue").Publish();
+    const std::array<double, 11> frame{2,3,0,0,0,0,5,2,0,2,0.3};
+    first.Set(frame, table.now);
+    VisionInputs inputs;
+    const auto read = [&] {
+        camera.UpdateInputs(inputs);
+        VisionPoseFilter filter{{.maxX = 16_m, .maxY = 8_m}};
+        return filter.Evaluate(inputs, 0_tps, VisionFilterMode::EnabledTracking,
+                               wpi::units::second_t{table.now * 1e-9});
+    };
+    REQUIRE(read().measurement);
+    SECTION("wrong type") {
+        auto wrong = table.nt.GetDoubleTopic(path).Publish();
+        wrong.Set(4, table.now);
+        CHECK(read().reason == VisionRejectReason::MalformedMegaTag2);
+    }
+    SECTION("published invalid arrays and recovery") {
+        auto second = table.nt.GetDoubleArrayTopic(path).Publish();
+        REQUIRE(read().measurement);
+        second.Set(std::span<const double>{}, table.now);
+        CHECK(read().reason == VisionRejectReason::MalformedMegaTag2);
+        second.Set(std::span{frame}.first(10), table.now);
+        CHECK(read().reason == VisionRejectReason::MalformedMegaTag2);
+        for (double tags : {0.0, 2.0}) {
+            for (size_t index = 0; index < frame.size(); ++index) {
+                CAPTURE(tags, index);
+                auto invalid = frame;
+                invalid[7] = tags;
+                invalid[index] = std::numeric_limits<double>::quiet_NaN();
+                second.Set(invalid, table.now);
+                CHECK(read().reason == VisionRejectReason::MalformedMegaTag2);
+            }
+        }
+        auto noTags = frame;
+        noTags[7] = 0;
+        second.Set(noTags, table.now);
+        REQUIRE(read().measurement);
+        second.Set(frame, table.now);
+        REQUIRE(read().measurement);
+        CHECK(inputs.megaTag2.tagCount == 2);
+    }
+}
+
+TEST_CASE("Sim camera rejects invalid controls without altering history", "[chargerlib][vision]") {
+    chargerlib::VisionIOSim sim;
+    sim.SetPipeline(2);
+    CHECK_THROWS_AS(sim.SetPipeline(-1), std::invalid_argument);
+    CHECK(sim.GetLastPipeline() == 2);
+    CHECK_THROWS_AS(sim.SetIMUMode(5), std::invalid_argument);
+    CHECK_THROWS_AS(sim.SetIMUAssistAlpha(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+    CHECK_THROWS_AS(sim.SetValidTagIds(std::array{-1}), std::invalid_argument);
+    CHECK_THROWS_AS(sim.SetRobotOrientation(wpi::units::turn_t{1e308}, 0_tps), std::invalid_argument);
+    CHECK_FALSE(sim.GetLastRobotOrientation());
 }
 
 TEST_CASE("Limelight controls use firmware-compatible NT types", "[chargerlib][vision]") {

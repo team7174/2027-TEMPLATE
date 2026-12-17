@@ -273,6 +273,9 @@ TEST_CASE("SPARK issues native setpoints in the correct control modes", "[charge
     CHECK(FakeSpark::lastTarget == -1350);
     CHECK(FakeSpark::lastControl == FakeSpark::Control::kVelocity);
     CHECK(FakeSpark::lastSlot == FakeSpark::Slot::kSlot1);
+    const auto before = FakeSpark::disables;
+    CHECK_THROWS_AS(motor.SetPosition(wpi::units::turn_t{1e308}), std::invalid_argument);
+    CHECK(FakeSpark::disables == before + 1);
 }
 
 template <typename Adapter>
