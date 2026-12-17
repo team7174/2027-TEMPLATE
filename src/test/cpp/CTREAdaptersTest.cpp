@@ -1,4 +1,7 @@
 #include <concepts>
+#include <thread>
+#include "chargerlib/vendors/ctre/CANdiDigitalIO.hpp"
+#include "chargerlib/vendors/ctre/TalonFXSMotorIO.hpp"
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -19,6 +22,46 @@ static_assert(std::constructible_from<TalonFXMotorIO, int, CANBus, chargerlib::M
 static_assert(std::constructible_from<PigeonGyroIO, int, CANBus>);
 static_assert(!std::is_constructible_v<TalonFXMotorIO, int, chargerlib::MotorConfig>);
 static_assert(!std::is_constructible_v<PigeonGyroIO, int>);
+
+TEST_CASE("CANdi samples S1 and S2 separately including inversion", "[chargerlib][ctre]") {
+    using namespace ctre::phoenix6;
+    using Input = chargerlib::ctre::CANdiDigitalIO;
+    hardware::CANdi device{49, CANBus{"sim"}};
+    Input one{device, Input::Channel::S1}, two{device, Input::Channel::S2};
+    Input inverse{device, Input::Channel::S1, true};
+    auto& sim = device.GetSimState();
+    REQUIRE(sim.SetSupplyVoltage(12_V).IsOK());
+    for (bool closed : {true, false}) {
+        REQUIRE(sim.SetS1State(closed ? signals::S1StateValue::Low : signals::S1StateValue::Floating).IsOK());
+        REQUIRE(sim.SetS2State(closed ? signals::S2StateValue::Floating : signals::S2StateValue::Low).IsOK());
+        chargerlib::DigitalSensorInputs a, b, inverted;
+        for (int n = 0; n < 100; ++n) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            one.UpdateInputs(a); two.UpdateInputs(b); inverse.UpdateInputs(inverted);
+            if (a.connected && b.connected && a.triggered == closed && b.triggered != closed) break;
+        }
+        REQUIRE(a.connected);
+        REQUIRE(b.connected);
+        CHECK(a.triggered == closed);
+        CHECK(b.triggered != closed);
+        CHECK(inverted.triggered != closed);
+    }
+}
+
+TEST_CASE("TalonFXS follower group accepts neutral and rejects nonfinite requests", "[chargerlib][ctre]") {
+    chargerlib::ctre::TalonFXSMotorIO motor{45, CANBus{"sim"}, {}, {{46, true}},
+        ctre::phoenix6::signals::MotorArrangementValue::NEO_JST};
+    chargerlib::MotorInputs snapshot;
+    motor.UpdateInputs(snapshot);
+    CHECK(std::isfinite(snapshot.currentDraw.value()));
+    motor.SetVoltage(0_V);
+    CHECK_FALSE(motor.HasControlFailure());
+    CHECK_THROWS(motor.SetPosition(wpi::units::turn_t{NAN}));
+    chargerlib::MotorConfig config;
+    config.velocity.kS = wpi::units::volt_t{INFINITY};
+    CHECK_THROWS(motor.UpdateGains(config.position, config.velocity));
+    motor.Disable();
+}
 
 TEST_CASE("TalonFX maps typed gains and electrical configuration", "[chargerlib][ctre]") {
     using namespace ctre::phoenix6::signals;

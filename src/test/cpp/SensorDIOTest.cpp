@@ -28,7 +28,7 @@ TEST_CASE("Duty cycle velocity follows shortest displacement and resets after ga
         PausedTime() { wpi::sim::PauseTiming(); }
         ~PausedTime() { wpi::sim::ResumeTiming(); }
     } time;
-    chargerlib::DutyCycleEncoderIO sensor{1, 0.25_tr, true};
+    chargerlib::DutyCycleAbsoluteEncoderIO sensor{1, 0.25_tr, true};
     wpi::sim::DutyCycleEncoderSim pin{1};
     chargerlib::AbsoluteEncoderInputs sample;
     pin.SetConnected(true);

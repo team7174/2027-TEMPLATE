@@ -6,6 +6,7 @@ See `README.md` for setup, deployment and bench checks.
 ## Project layout and starters
 
 - Read `examples/START_HERE.md` before adding a subsystem or custom IO.
+  Prefer `python scripts/new_subsystem.py`; review generated IDs and bindings.
   Copy the `.hpp` from `examples/include/subsystems/` and matching `.cpp`
   from `examples/cpp/subsystems/`. Keep the originals intact for tests:
   - `ExampleIntakeSubsystem` — rollers and hold-to-run commands.
@@ -14,6 +15,9 @@ See `README.md` for setup, deployment and bench checks.
   - `ExampleSuperstructureSubsystem` — coordinated requests and interlocks.
   - `ExampleVisionSubsystem` — standard `LimelightVisionIO` + `VisionPoseFilter`
     callback wiring to `CommandSwerveDrivetrain`. Preserve capture age across clocks.
+    Use one filter per camera and `LimelightVisionIOSim` with field tags on desktop.
+  - `ExampleElevatorSubsystem` — `ProfiledLinearMechanism` in meters; establish zero.
+  All six originals belong only to Catch2. Never link them into robot executables.
 - Put subsystem headers in `src/main/include/subsystems/` and implementations
   in `src/main/cpp/subsystems/`. Keep season-specific commands here, not in the library.
   Require separate `.hpp` declarations and `.cpp` definitions. Include CTRE/REV
@@ -24,6 +28,8 @@ See `README.md` for setup, deployment and bench checks.
   factories. Declare requirements, stop on interruption and discard disabled requests.
 - Run the scheduler before updating telemetry. Preserve autonomous cancellation
   on teleop entry and the existing chooser's no-motion option.
+- Use `SwerveInputStream` once per teleop drive cycle. Preserve WPILib axis signs,
+  field-relative feedback and the 10% deadband; don't apply a second deadband.
 
 ## Coordination
 
@@ -48,6 +54,8 @@ See `README.md` for setup, deployment and bench checks.
   each device's unique name and `connected` flag, including on reconnect.
 - For moving geometry, publish `wpi::Mechanism2d` via `wpi::telemetry::Log`
   after mechanism updates. Visualization does not replace recorded signals.
+  Use `robot::RobotComponent` to share one `Robot3DPoseLogger` frame, measured
+  and setpoint arrays in construction order. Check `/ChargerLib/System` too.
 - Verify live NT4 data and saved `.wpilog` match logs in AdvantageScope:
   an operator must be able to trace a request through output to measured response.
 
@@ -61,7 +69,8 @@ See `README.md` for setup, deployment and bench checks.
   Pass it to new loads in member initializers, e.g. `intake{batterySim}`.
 - Declare the battery before the container and owning IO before mechanisms.
   Retain current registrations only while their callback dependencies live.
-- `chargerlib::MotorIOSim` self-registers. Register other live supply currents
+- `MotorIOSim`, `ArmMotorIOSim` and `ElevatorMotorIOSim` self-register. Match
+  gravity, mass, dimensions and hard stops. Register other live supply currents
   once; drive and steer are already counted. Never write battery voltage directly.
 - Run mechanism periodic updates even while disabled. Step each simulated plant
   once per interval before the single robot-wide `batterySim.Update()`.
@@ -93,6 +102,8 @@ See `README.md` for setup, deployment and bench checks.
 
 - Add Catch2 coverage in `src/test/cpp/` for nominal behavior, limits, invalid
   data, disconnects, disable/re-enable and recovery. Simulate changed bindings.
+  Replay recorded `VisionInputs` offline with `LogReplayReader` and a fresh
+  filter per camera; convert record nanoseconds to seconds, never use wall time.
 - Exit simulation and run `.\gradlew.bat build` from this root after each logical
   component. Require zero warnings, passing Desktop Debug and Release Catch2
   suites and successful SystemCore Debug and Release cross-compiles and links.

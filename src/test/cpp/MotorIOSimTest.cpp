@@ -5,6 +5,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "chargerlib/core/MotorIOSim.hpp"
+#include "chargerlib/core/ArmMotorIOSim.hpp"
+#include "chargerlib/core/ElevatorMotorIOSim.hpp"
 #include "wpi/simulation/RoboRioSim.hpp"
 
 using namespace wpi::units::literals;
@@ -28,6 +30,59 @@ void Advance(chargerlib::MotorIOSim& motor, int ticks) {
     }
 }
 }  // namespace
+
+TEST_CASE("Gravity plants fall, saturate at both stops and register live battery loads") {
+    FixedSupply supply{12_V};
+    chargerlib::BatterySimManager battery;
+    auto model = wpi::math::DCMotor::KrakenX60();
+    chargerlib::MotorConfig config{.gearRatio = 8};
+    auto exercise = [&](auto& plant) {
+        const auto start = Read(plant).position;
+        plant.Step(20_ms);
+        CHECK(Read(plant).position < start);
+        for (int i = 0; i < 500 && !plant.AtMinLimit(); ++i) plant.Step(20_ms);
+        REQUIRE(plant.AtMinLimit());
+        plant.SetVoltage(12_V);
+        plant.Step(20_ms);
+        CHECK(Read(plant).currentDraw > 0_A);
+        battery.Update();
+        CHECK(wpi::sim::RoboRioSim::GetVInVoltage() < 12_V);
+        for (int i = 0; i < 300 && !plant.AtMaxLimit(); ++i) plant.Step(20_ms);
+        REQUIRE(plant.AtMaxLimit());
+        plant.SetPosition(Read(plant).position + 0.1_tr);
+        plant.Step(20_ms);
+        const auto before = Read(plant).appliedVoltage;
+        config.position.kP *= 5;
+        plant.UpdateGains(config.position, config.velocity);
+        plant.Step(20_ms);
+        CHECK(Read(plant).appliedVoltage > before);
+        plant.SetVelocity(-1_tps);
+        plant.Step(20_ms);
+        CHECK(Read(plant).velocity < 0_tps);
+        config.velocity.kS = wpi::units::volt_t{NAN};
+        CHECK_THROWS(plant.UpdateGains(config.position, config.velocity));
+        CHECK(Read(plant).appliedVoltage == 0_V);
+        CHECK_THROWS(plant.SetVoltage(wpi::units::volt_t{INFINITY}));
+        CHECK_THROWS(plant.Step(0_s));
+        plant.Step(20_ms);
+        CHECK(Read(plant).currentDraw == 0_A);
+    };
+    SECTION("arm") {
+        chargerlib::ArmMotorIOSim arm{model, {1_kg, 0.4_m, -0.1_tr, 0.1_tr, 0_tr}, config, battery};
+        exercise(arm);
+    }
+    SECTION("elevator") {
+        chargerlib::ElevatorMotorIOSim lift{model, {4_kg, 0.04_m, 0_m, 1_m, 0.5_m}, config, battery};
+        exercise(lift);
+    }
+    SECTION("no gravity and invalid dimensions") {
+        chargerlib::ArmMotorIOSim arm{model, {1_kg, 0.4_m, -0.1_tr, 0.1_tr, 0_tr, false}, config, battery};
+        arm.Step(20_ms);
+        CHECK(Read(arm).position == 0_tr);
+        CHECK_THROWS((chargerlib::ElevatorMotorIOSim{model, {1_kg, 0_m, 0_m, 1_m, 0_m}, config, battery}));
+        CHECK_THROWS((chargerlib::ArmMotorIOSim{model, {1_kg, 1_m, 0_tr, 1_tr, 2_tr}, config, battery}));
+    }
+}
 
 TEST_CASE("Motor closes position and velocity loops in mechanism units", "[chargerlib][motor]") {
     FixedSupply supply{12_V};

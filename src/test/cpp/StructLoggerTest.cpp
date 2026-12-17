@@ -6,6 +6,10 @@
 #include "chargerlib/core/GyroIO.hpp"
 #include "chargerlib/core/MotorIO.hpp"
 #include "chargerlib/core/StructLogger.hpp"
+#include "chargerlib/core/Robot3DPoseLogger.hpp"
+#include "chargerlib/core/LogReplayReader.hpp"
+#include <filesystem>
+#include <fstream>
 #include "wpi/datalog/DataLogReader.hpp"
 #include "wpi/datalog/DataLogWriter.hpp"
 #include "wpi/util/MemoryBuffer.hpp"
@@ -98,4 +102,65 @@ TEST_CASE("StructLogger publishes typed values and appends decodable WPILOG reco
     }
     CHECK(sawSchema);
     CHECK(samples == 2);
+    chargerlib::LogReplayReader replay{rawBytes};
+    CHECK(replay.ForEach<chargerlib::MotorInputs>(motorPath, [&](auto, auto m) { checkMotor(m); }) == 2);
+    CHECK(replay.ForEach<chargerlib::GyroInputs>(motorPath, [](auto, auto) {}) == 0);
+    CHECK_THROWS((chargerlib::LogReplayReader{rawBytes.first(3)}));
+}
+
+TEST_CASE("Component and ghost arrays share the same WPILOG and NT poses; file replay retains timestamps") {
+    using Pose = wpi::math::Pose3d;
+    LocalTables tables;
+    auto nt = tables.instance;
+    constexpr auto measured = "/Subsystems/Robot3D/Measured";
+    auto poses = nt.GetStructArrayTopic<Pose>(measured).Subscribe({});
+    auto ghost = nt.GetStructArrayTopic<Pose>("/Subsystems/Robot3D/Setpoint").Subscribe({});
+    const std::array components{Pose{1_m, 2_m, 3_m, {}}, Pose{4_m, 5_m, 6_m, {}}};
+    std::string bytes;
+    {
+        wpi::log::DataLogWriter writer{std::make_unique<wpi::util::raw_string_ostream>(bytes)};
+        chargerlib::Robot3DPoseLogger logger{writer, nt};
+        logger.Log(components, std::span{components}.first(1));
+        REQUIRE(poses.Get().size() == 2);
+        CHECK(poses.Get()[1] == components[1]);
+        REQUIRE(ghost.Get().size() == 1);
+        CHECK(ghost.Get()[0] == components[0]);
+        logger.Log(components);
+        CHECK(ghost.Get().empty());
+        wpi::log::StructLogEntry<Pose> entry{writer, "/Replay"};
+        entry.Append(components[1], 12345);
+        writer.Flush();
+    }
+    const std::span raw{reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()};
+    wpi::log::DataLogReader reader{wpi::util::MemoryBuffer::GetMemBufferCopy(raw)};
+    int id = -1, arrays = 0;
+    for (const auto& record : reader) {
+        wpi::log::StartRecordData start;
+        if (record.GetStartData(&start) && start.name == measured) {
+            CHECK(start.type == "struct:Pose3d[]");
+            id = start.entry;
+        } else if (record.GetEntry() == id) {
+            const auto size = wpi::util::Struct<Pose>::GetSize();
+            REQUIRE(record.GetRaw().size() == 2 * size);
+            CHECK(wpi::util::UnpackStruct<Pose>(record.GetRaw().subspan(size)) == components[1]);
+            ++arrays;
+        }
+    }
+    CHECK(arrays == 2);
+    const auto path = std::filesystem::current_path() / "ChargerLibReplayRoundTrip.wpilog";
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    {
+        std::ofstream file{path, std::ios::binary};
+        file << bytes;
+        REQUIRE(file.good());
+    }
+    {
+        chargerlib::LogReplayReader replay{path.string()};
+        CHECK(replay.ForEach<Pose>("/Replay", [&](auto stamp, auto pose) {
+            CHECK(stamp == 12000);  // Alpha 8 stores whole microseconds, returns ns.
+            CHECK(pose == components[1]);
+        }) == 1);
+    }
+    CHECK(std::filesystem::remove(path));
+    CHECK_THROWS((chargerlib::LogReplayReader{path.string()}));
 }

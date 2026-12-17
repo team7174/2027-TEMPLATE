@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Generate Team 7174 C++ from the same starters that Catch2 exercises."""
+import argparse
+import math
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+STARTERS = dict(roller='Intake', pivot='Pivot', elevator='Elevator', sensor='Gate',
+                vision='Vision', superstructure='Superstructure')
+MODELS = dict(talonfx='KrakenX60', talonfxs='NEO', sparkflex='NeoVortex', sparkmax='NEO')
+RATIOS = dict(roller=4., pivot=20., elevator=10., superstructure=4.)
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--name', help='base name, e.g. Wrist')
+    parser.add_argument('--type', choices=STARTERS)
+    parser.add_argument('--vendor', choices=MODELS)
+    parser.add_argument('--id', type=int)
+    parser.add_argument('--follower-id', type=int)
+    parser.add_argument('--bus', help='CTRE bus name or REV CAN_S0 through CAN_S4')
+    parser.add_argument('--ratio', type=float, help='motor turns per output turn')
+    parser.add_argument('--output-root', type=Path, default=ROOT)
+    a = parser.parse_args()
+    interactive = not (a.name and a.type)
+
+    def ask(key, default, cast=str):
+        value = getattr(a, key)
+        if value is None and interactive:
+            value = input(f'{key} [{default if default is not None else "none"}]: ').strip()
+            try:
+                value = cast(value) if value else default
+            except ValueError:
+                parser.error(f'invalid {key}')
+        return default if value is None else value
+
+    a.name = ask('name', 'Wrist')
+    if not re.fullmatch('[A-Za-z][A-Za-z0-9]*', a.name):
+        parser.error('use a letter followed by letters or digits')
+    a.name = a.name[0].upper() + a.name[1:]
+    if not a.type:
+        a.type = input('/'.join(STARTERS) + ' [pivot]: ').strip() or 'pivot'
+    if a.type not in STARTERS:
+        parser.error('unknown subsystem type')
+    if a.type not in RATIOS:
+        if any(x is not None for x in (a.vendor, a.id, a.follower_id, a.bus, a.ratio)):
+            parser.error('sensor and vision do not use motor flags')
+        return a
+    a.vendor = a.vendor or (input('/'.join(MODELS) + ' [talonfx]: ').strip() if interactive else '') or 'talonfx'
+    if a.vendor not in MODELS:
+        parser.error('unknown vendor')
+    a.id = ask('id', 31, int)
+    a.follower_id = ask('follower_id', None, int)
+    a.ratio = ask('ratio', RATIOS[a.type], float)
+    rev = a.vendor.startswith('spark')
+    a.bus = ask('bus', 'CAN_S0' if rev else 'canivore')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', a.bus) or (rev and not re.fullmatch('CAN_S[0-4]', a.bus)):
+        parser.error('invalid bus for this vendor')
+    if not math.isfinite(a.ratio) or a.ratio <= 0:
+        parser.error('ratio must be positive and finite')
+    if a.id == a.follower_id or any(not 0 <= x <= 62 for x in (a.id, a.follower_id) if x is not None):
+        parser.error('use distinct CAN IDs in 0..62')
+    return a
+
+
+def motor_source(source, kind, a):
+    # Replace only the hardware block. Keep the tested physical plant and control logic.
+    rev = a.vendor.startswith('spark')
+    adapter = dict(talonfx='TalonFX', talonfxs='TalonFXS', sparkmax='SparkMax', sparkflex='SparkFlex')[a.vendor]
+    vendor = 'rev' if rev else 'ctre'
+    header = 'Spark' if rev else adapter
+    source = re.sub(r'#include "chargerlib/vendors/ctre/TalonFXMotorIO.hpp".*?(?=\n#include ")',
+                    f'#include "chargerlib/vendors/{vendor}/{header}MotorIO.hpp"\n#include <vector>', source, flags=re.S)
+    source = source.replace('    constexpr int id = 31;\n', '')
+    source = re.sub(r'config.gearRatio = [\d.]+;', f'config.gearRatio = {a.ratio};', source)
+    count = 1 if a.follower_id is None else 2
+    source = source.replace('KrakenX60()', f'{MODELS[a.vendor]}({count})')
+    source = source.replace('    // EDIT HERE: use NeoVortex() instead for a Vortex motor, even in simulation.\n', '')
+    block = f'        const wpi::CANPort port = wpi::CANPort::{a.bus};\n' if rev else ''
+    if not rev or kind == 'pivot':
+        bus = 'canivore' if rev else a.bus
+        block += f'        const ::ctre::phoenix6::CANBus bus{{"{bus}"}};\n'
+    args = f'port, {a.id}, config' if rev else f'{a.id}, bus, config'
+    if count == 2 or a.vendor == 'talonfxs':
+        follower = '' if count == 1 else f'{{{a.follower_id}, false}}'
+        args += f', std::vector<chargerlib::MotorFollower>{{{follower}}}'
+    if a.vendor == 'talonfxs':
+        args += ', ::ctre::phoenix6::signals::MotorArrangementValue::NEO_JST'
+    block += f'        motor = std::make_unique<chargerlib::{vendor}::{adapter}MotorIO>({args});\n'
+    if kind == 'pivot':
+        encoder = next(i for i in range(33, 63) if i not in (a.id, a.follower_id))
+        block += f'        encoder = std::make_unique<chargerlib::ctre::CANcoderIO>({encoder}, bus); // EDIT HERE\n'
+    start = source.index('    if (wpi::RobotBase::IsReal()) {\n')
+    end = source.index('    } else {', start)
+    return source[:source.index('\n', start)+1] + block + source[end:]
+
+
+def render(a):
+    kind, name = a.type, a.name
+    base = STARTERS[kind]
+    old = 'ExampleCustomSensorIO' if kind == 'sensor' else f'Example{base}Subsystem'
+    cls = name + 'Subsystem'
+    files = {}
+    for folder, ext in [('include', 'hpp'), ('cpp', 'cpp')]:
+        directory = Path(folder) / 'subsystems'
+        text = (ROOT / 'examples' / directory / f'{old}.{ext}').read_text(encoding='utf-8')
+        if ext == 'cpp' and kind in ('roller', 'pivot', 'elevator'):
+            text = motor_source(text, kind, a)
+        text = text.replace(old, cls).replace('"Example' + base + '"', f'"{name}"')
+        text = text.replace('/Subsystems/' + base, '/Subsystems/' + name).replace('"' + base + '/', '"' + name + '/')
+        for suffix in (' motor', ' encoder', 'Calibration', ' angle not calibrated'):
+            text = text.replace('"' + base + suffix, '"' + name + suffix)
+        if kind == 'sensor':
+            text = text.replace('example_sensor', name + '_sensor').replace('ExampleGateInputs', name + 'Inputs')
+        if kind == 'superstructure':
+            text = text.replace('ExampleIntakeSubsystem', name + 'RollerSubsystem').replace('ExamplePivotSubsystem', name + 'ArmSubsystem')
+        files[Path('src/main') / directory / f'{cls}.{ext}'] = text
+
+    qualified = (name + '_sensor' if kind == 'sensor' else 'subsystems') + '::' + cls
+    member = name[0].lower() + name[1:] + 'Subsystem'
+    include = f'#include "subsystems/{cls}.hpp"'
+    declaration = f'{qualified} {member}{{batterySim}};'
+    setup = '    chargerlib::BatterySimManager battery;\n    Subject subject{battery};'
+    if kind == 'sensor':
+        declaration = f'{qualified} {member};'
+        setup = '    Subject subject;\n    subject.SetSimInputs({true, false});'
+        check = 'subject.GetInputs().entryBlocked'
+        binding = f'{member}.SetName("{name}");'
+    elif kind == 'vision':
+        declaration = f'using {name}Camera = {qualified}; {name}Camera {member}{{[this] {{ auto s = drivetrain.GetState(); return {name}Camera::Motion{{s.Pose, s.Velocity.omega}}; }}, [this](auto pose, auto time, auto noise) {{ drivetrain.AddVisionMeasurement(pose, ctre::phoenix6::utils::GetCurrentTime() - ({name}Camera::NtNow() - time), noise); }}}};'
+        binding = f'{member}.SetName("{name}");'
+        setup = '''    int accepted = 0;
+    Subject subject{[] { return Subject::Motion{}; }, [&](auto, auto, auto) { ++accepted; },
+        std::vector<Subject::CameraConfig>{{"front"}}, [] { return wpi::units::second_t{10}; }};'''
+        check = 'accepted == 1'
+    else:
+        if kind == 'superstructure':
+            # Generate real dependencies, never include test-only headers from robot code.
+            arm_id = next(i for i in range(32, 63) if i not in (a.id, a.follower_id, 33))
+            for child, suffix in [('roller', 'Roller'), ('pivot', 'Arm')]:
+                options = argparse.Namespace(**vars(a))
+                options.name, options.type = name + suffix, child
+                if child == 'pivot':
+                    options.id, options.follower_id, options.ratio = arm_id, None, 20.
+                files.update(render(options)[0])
+            deps = f'subsystems::{name}RollerSubsystem {member}Roller{{batterySim}}; subsystems::{name}ArmSubsystem {member}Arm{{batterySim}};'
+            declaration = f'{deps} {qualified} {member}{{{member}Roller, {member}Arm}};'
+            setup = '    chargerlib::BatterySimManager batterySim;\n    ' + deps + f'\n    Subject subject{{{member}Roller, {member}Arm}};'
+        action, check = {
+            'roller': ('IntakeCommand()', 'subject.Inputs().connected'),
+            'pivot': ('GoToAngleCommand(wpi::units::turn_t{0.1})', 'subject.IsCalibrated()'),
+            'elevator': ('GoToHeightCommand(wpi::units::meter_t{0.4})', '!subject.AtGoal()'),
+            'superstructure': ('ScoreWhenReadyCommand()', 'subject.State() == Subject::SystemState::kIdle')
+        }[kind]
+        binding = f'(teleop && joystick.RightBumper()).WhileTrue({member}.{action});'
+    files[Path('src/test/cpp') / f'{cls}Test.cpp'] = f'''{include}
+#include "SubsystemTelemetry.hpp"
+#include <catch2/catch_test_macros.hpp>
+
+TEST_CASE("{name}: desktop startup", "[generated]") {{
+    using Subject = {qualified};
+    robot::RegisterSubsystemTelemetry("/{name}");
+{setup}
+    subject.Periodic();
+    CHECK({check});
+}}
+'''
+    return files, (include, declaration, binding)
+
+
+def main():
+    a = arguments()
+    files, wiring = render(a)
+    root = a.output_root.resolve()
+    for path in files:
+        if (root / path).exists() or (ROOT / 'examples/include/subsystems' / path.name).exists():
+            raise SystemExit(f'Refusing to overwrite or shadow {path}')
+    for path, text in files.items():
+        dest = root / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open('x', encoding='utf-8') as output:
+            output.write(text)
+    print(*wiring, sep='\n')
+
+
+if __name__ == '__main__':
+    main()

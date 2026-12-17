@@ -1,4 +1,11 @@
 #include "subsystems/ExampleIntakeSubsystem.hpp"
+#include "subsystems/ExampleElevatorSubsystem.hpp"
+#include "chargerlib/core/LogReplayReader.hpp"
+#include "wpi/datalog/DataLogWriter.hpp"
+#include "wpi/util/raw_ostream.hpp"
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include "subsystems/ExamplePivotSubsystem.hpp"
 #include "subsystems/ExampleCustomSensorIO.hpp"
 #include "subsystems/ExampleSuperstructureSubsystem.hpp"
@@ -28,9 +35,12 @@ struct PivotDisplay {
     PivotDisplay() {
         wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExamplePivot",
             std::make_shared<wpi::backend::NetworkTablesTelemetryBackend>(nt, "/Telemetry"));
+        wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExampleElevator",
+            std::make_shared<wpi::backend::NetworkTablesTelemetryBackend>(nt, "/Telemetry"));
     }
     ~PivotDisplay() {
         wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExamplePivot", nullptr);
+        wpi::telemetry::TelemetryRegistry::RegisterBackend("/ExampleElevator", nullptr);
     }
 };
 
@@ -168,10 +178,10 @@ TEST_CASE("Examples: MegaTag2 seeds orientation, rejects bad frames and recovers
         }
     }, [] { return 10_s; }};
     auto nt = wpi::nt::NetworkTableInstance::GetDefault();
-    auto reason = nt.GetStringTopic("/Subsystems/Vision/RejectionReason").Subscribe("");
-    auto accepted = nt.GetBooleanTopic("/Subsystems/Vision/Accepted").Subscribe(false);
-    auto connected = nt.GetBooleanTopic("/Subsystems/Vision/Connected").Subscribe(false);
-    auto filtered = nt.GetStructTopic<wpi::math::Pose2d>("/Subsystems/Vision/FilteredPose").Subscribe({});
+    auto reason = nt.GetStringTopic("/Subsystems/Vision/limelight-front/RejectionReason").Subscribe("");
+    auto accepted = nt.GetBooleanTopic("/Subsystems/Vision/limelight-front/Accepted").Subscribe(false);
+    auto connected = nt.GetBooleanTopic("/Subsystems/Vision/limelight-front/Connected").Subscribe(false);
+    auto filtered = nt.GetStructTopic<wpi::math::Pose2d>("/Subsystems/Vision/limelight-front/FilteredPose").Subscribe({});
     vision.Periodic();
     REQUIRE(calls == 1);
     REQUIRE(sim->GetLastRobotOrientation());
@@ -261,6 +271,138 @@ TEST_CASE("Examples: pivot clamps both ends and stows", "[examples]") {
     move(pivot.GoToAngleCommand(0.5_tr), 0.25_tr);
     move(pivot.StowCommand(), 0.02_tr);
     move(pivot.GoToAngleCommand(-0.1_tr), 0_tr);
+}
+
+TEST_CASE("Examples: elevator limits, gravity, disabled requests and recovery", "[examples]") {
+    Desktop desktop;
+    PivotDisplay display;
+    subsystems::ExampleElevatorSubsystem lift{desktop.battery};
+    desktop.Tick(lift);
+    auto raise = lift.GoToHeightCommand(2_m);
+    raise.get()->Initialize();
+    for (int i = 0; i < 200; ++i) desktop.Tick(lift);
+    CHECK(lift.State().goalPosition == 1_m);
+    REQUIRE(lift.AtGoal());
+    const auto top = lift.State().measuredPosition;
+    raise.get()->End(true);
+    for (int i = 0; i < 40; ++i) desktop.Tick(lift);
+    CHECK(lift.State().measuredPosition < top);
+    CHECK_FALSE(lift.AtGoal());
+    lift.SetGoal(-1_m);
+    desktop.Tick(lift);
+    CHECK(lift.State().goalPosition == 0_m);
+    lift.SetGoal(wpi::units::meter_t{std::numeric_limits<double>::quiet_NaN()});
+    CHECK(lift.State().activeMode == chargerlib::ProfiledMode::Disabled);
+    lift.SetGoal(0.5_m);
+    DS::SetEnabled(false);
+    DS::NotifyNewData();
+    desktop.Tick(lift);
+    lift.SetGoal(0.8_m);
+    DS::SetEnabled(true);
+    DS::NotifyNewData();
+    desktop.Tick(lift);
+    CHECK(lift.State().activeMode == chargerlib::ProfiledMode::Disabled);
+    lift.SetGoal(0.5_m);
+    for (int i = 0; i < 150; ++i) desktop.Tick(lift);
+    CHECK(lift.AtGoal());
+    auto stop = lift.StopCommand();
+    stop.get()->Initialize();
+    stop.get()->End(false);
+    CHECK_FALSE(lift.AtGoal());
+}
+
+TEST_CASE("Examples: locked pivot falls to the hard stop; 3D arrays share one frame", "[examples]") {
+    Desktop desktop;
+    PivotDisplay display;
+    subsystems::ExamplePivotSubsystem pivot{desktop.battery};
+    subsystems::ExampleElevatorSubsystem lift{desktop.battery};
+    auto poses = display.nt.GetStructArrayTopic<wpi::math::Pose3d>("/Subsystems/Robot3D/Measured").Subscribe({});
+    CHECK_FALSE(pivot.TuningEnabled());
+    desktop.Tick(pivot);
+    pivot.SetGoal(0.12_tr);
+    for (int i = 0; i < 120; ++i) desktop.Tick(pivot);
+    REQUIRE(pivot.State().measuredPosition > 0.1_tr);
+    desktop.Tick(lift);
+    const auto frame = poses.Get();
+    REQUIRE(frame.size() == 2);
+    CHECK(frame[0].Rotation().Y() < 0_rad);
+    CHECK(frame[1].Z() == lift.State().measuredPosition);
+    pivot.Stop();
+    for (int i = 0; i < 300; ++i) desktop.Tick(pivot);
+    CHECK(pivot.State().measuredPosition == 0_tr);
+}
+
+TEST_CASE("Examples: simulated cameras have independent timestamp histories", "[examples]") {
+    using Vision = subsystems::ExampleVisionSubsystem;
+    using Cameras = std::vector<Vision::CameraConfig>;
+    auto now = 10_s;
+    Vision::Motion motion{{0.2_m, 0.2_m, {}}, 0_tps};
+    int accepted = 0;
+    auto read = [&] { return motion; };
+    auto consume = [&](auto pose, auto capture, auto) {
+        CHECK(pose == motion.pose);
+        CHECK(capture == now - 30_ms);
+        ++accepted;
+    };
+    CHECK_THROWS_AS((Vision{read, consume, Cameras{}}), std::invalid_argument);
+    CHECK_THROWS_AS((Vision{read, consume, Cameras{{"a"}, {"a"}}}), std::invalid_argument);
+    Vision vision{read, consume, Cameras{{"left"}, {"right"}}, [&] { return now; }};
+    vision.Periodic();
+    REQUIRE(accepted == 2);
+    vision.Periodic();
+    CHECK(accepted == 2);
+    now += 20_ms;
+    motion.yawRate = 3_tps;
+    vision.Periodic();
+    CHECK(accepted == 2);
+    motion.yawRate = 0_tps;
+    motion.pose = {0.5_m, 0.2_m, {}};
+    vision.Periodic();
+    CHECK(accepted == 4);
+}
+
+TEST_CASE("Examples: offline MegaTag2 replay uses recorded time, not wall time", "[examples][replay]") {
+    using namespace chargerlib;
+    constexpr auto key = "/Subsystems/Vision/limelight-front/Inputs";
+    std::string bytes;
+    {
+        wpi::log::DataLogWriter writer{std::make_unique<wpi::util::raw_string_ostream>(bytes)};
+        wpi::log::StructLogEntry<VisionInputs> entry{writer, key};
+        VisionInputs sample{};
+        sample.connected = true;
+        sample.megaTag2 = {{2_m, 3_m, {}}, 9.97_s, 2, 2_m, 0.5};
+        entry.Append(sample, 10'000'000'000LL);
+        entry.Append(sample, 10'020'000'000LL);
+        sample.connected = false;
+        entry.Append(sample, 10'040'000'000LL);
+        sample.connected = true;
+        sample.megaTag2.timestamp = 10.03_s;
+        entry.Append(sample, 10'060'000'000LL);
+        writer.Flush();
+    }
+    const auto path = std::filesystem::current_path() / "ExampleVisionReplay.wpilog";
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    {
+        std::ofstream file{path, std::ios::binary};
+        file << bytes;
+        REQUIRE(file.good());
+    }
+    using enum VisionRejectReason;
+    const std::array expected{None, DuplicateTimestamp, Disconnected, None};
+    for (int pass = 0; pass < 2; ++pass) {
+        LogReplayReader reader{path.string()};
+        VisionPoseFilter filter{{.maxX = 17_m, .maxY = 9_m, .allowMegaTag1Fallback = false}};
+        std::size_t index = 0;
+        auto count = reader.ForEach<VisionInputs>(key, [&](auto ns, const auto& inputs) {
+            const auto result = filter.Evaluate(inputs, 0_tps, VisionFilterMode::EnabledTracking,
+                wpi::units::second_t{static_cast<double>(ns) * 1e-9});
+            CHECK(result.reason == expected.at(index));
+            CHECK(result.measurement.has_value() == (expected.at(index) == None));
+            ++index;
+        });
+        CHECK(count == expected.size());
+    }
+    CHECK(std::filesystem::remove(path));
 }
 
 TEST_CASE("Examples: custom sensor logs both switches as a typed snapshot", "[examples]") {

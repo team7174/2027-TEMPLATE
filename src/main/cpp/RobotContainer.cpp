@@ -23,15 +23,17 @@ void RobotContainer::ConfigureBindings()
 {
     // Note that X is defined as forward according to WPILib convention,
     // and Y is defined as to the left according to WPILib convention.
+    driveInput.Deadband(0.10).Scale(MaxSpeed, MaxAngularRate);
     drivetrain.SetDefaultCommand(
         // Drivetrain will execute this command periodically
         drivetrain.ApplyRequest([this]() -> auto&& {
             if (!wpi::RobotState::IsTeleop()) {
                 return drive.WithVelocityX(0_mps).WithVelocityY(0_mps).WithRotationalRate(0_tps);
             }
-            return drive.WithVelocityX(-joystick.GetLeftY() * MaxSpeed) // Drive forward with negative Y (forward)
-                .WithVelocityY(-joystick.GetLeftX() * MaxSpeed) // Drive left with negative X (left)
-                .WithRotationalRate(-joystick.GetRightX() * MaxAngularRate); // Drive counterclockwise with negative X (left)
+            const auto state = drivetrain.GetState();
+            const auto command = robot::DriverVelocity(driveInput, joystick.GetLeftY(), joystick.GetLeftX(),
+                joystick.GetRightX(), state.Pose, state.Velocity);
+            return drive.WithVelocityX(command.vx).WithVelocityY(command.vy).WithRotationalRate(command.omega);
         })
     );
 
@@ -44,6 +46,8 @@ void RobotContainer::ConfigureBindings()
     );
 
     auto teleop = wpi::cmd::RobotModeTriggers::Teleop();
+    // Optional target lock while held (leave the default drive command scheduled):
+    // (teleop && joystick.RightBumper()).WhileTrue(wpi::cmd::StartEnd([this] { driveInput.AimAt(wpi::math::Translation2d{5_m, 2_m}); }, [this] { driveInput.AimAt(std::nullopt); }));
     (teleop && joystick.A()).WhileTrue(drivetrain.ApplyRequest([this]() -> auto&& { return brake; }));
     (teleop && joystick.B()).WhileTrue(drivetrain.ApplyRequest([this]() -> auto&& {
         return point.WithModuleDirection(wpi::math::Rotation2d{-joystick.GetLeftY(), -joystick.GetLeftX()});

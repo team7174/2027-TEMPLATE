@@ -91,6 +91,7 @@ model {
             sources.cpp {
                 source {
                     srcDir 'src/test/cpp'
+                    // All six starters (including ExampleElevatorSubsystem) are test-only.
                     srcDir 'examples/cpp'
                     include '**/*.cpp'
                 }

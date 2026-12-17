@@ -10,15 +10,28 @@ A **subsystem** owns one part of the robot. A **command** tells it what to do. S
 4. Once Limelights are mounted and wired, copy `ExampleVisionSubsystem`. Set the camera name, camera transform on the Limelight and field bounds in the filter.
 5. Review or remove the default **View/Menu + X/Y** SysId bindings in `RobotContainer.cpp` before driver practice and competition.
 
+## Fastest route: generate a subsystem
+
+From the project root run `python scripts/new_subsystem.py` and answer the prompts, or use flags:
+
+```powershell
+python scripts/new_subsystem.py --name Lift --type elevator --vendor talonfx --id 34 --follower-id 35 --bus canivore --ratio 10
+```
+
+Python 3 only, no packages. The script writes the header, source and Catch2 test without overwriting files. Paste lines 1 and 2 into `RobotContainer.hpp` (includes, then below `batterySim`); paste line 3 below `auto teleop` in `ConfigureBindings()` in `RobotContainer.cpp`. Sensors and cameras run periodically without a button. Use `--output-root` to preview elsewhere. Verify every ID, bus, sensor zero, gain and limit before enabling. Do not assign competing commands to the same button.
+
 ## Which file should I copy?
 
 | I have a… | Copy | Try |
 |---|---|---|
 | Intake / Roller | 1 · [header](include/subsystems/ExampleIntakeSubsystem.hpp) + [source](cpp/subsystems/ExampleIntakeSubsystem.cpp) | Hold to spin, release to stop |
-| Pivot / Arm | 2 · [header](include/subsystems/ExamplePivotSubsystem.hpp) + [source](cpp/subsystems/ExamplePivotSubsystem.cpp) | Move between limits. For an elevator use `ProfiledLinearMechanism` in meters and establish zero first. |
+| Pivot / Arm | 2 · [header](include/subsystems/ExamplePivotSubsystem.hpp) + [source](cpp/subsystems/ExamplePivotSubsystem.cpp) | Move against gravity with `ArmMotorIOSim`; PID tuning defaults off |
 | Custom Sensor IO | 3 · [header](include/subsystems/ExampleCustomSensorIO.hpp) + [source](cpp/subsystems/ExampleCustomSensorIO.cpp) | Read and log two switches |
 | Superstructure State Machine | 4 · [header](include/subsystems/ExampleSuperstructureSubsystem.hpp) + [source](cpp/subsystems/ExampleSuperstructureSubsystem.cpp) | Coordinate Starters 1 and 2; wait for the arm before scoring |
 | Limelight Vision | 5 · [header](include/subsystems/ExampleVisionSubsystem.hpp) + [source](cpp/subsystems/ExampleVisionSubsystem.cpp) | Filter MegaTag2 measurements before updating swerve |
+| Elevator | 6 · [header](include/subsystems/ExampleElevatorSubsystem.hpp) + [source](cpp/subsystems/ExampleElevatorSubsystem.cpp) | Profile height in meters with gravity and end stops |
+
+The **WCP ThroughBore by CANcoder** uses `CANcoderIO`, not a duty-cycle input. Set the absolute offset once.
 
 ## Add a New Subsystem in 5 Minutes
 
@@ -51,7 +64,9 @@ subsystems::ExampleIntakeSubsystem intake{batterySim};
 pathplanner::NamedCommands::registerCommand("Score", superstructure.ScoreWhenReadyCommand().WithTimeout(3_s));
 ```
 
-**Starter 5:** Include its header and paste the five commented wiring lines from it after `drivetrain`. The consumer converts NT capture time to Phoenix time. Use a distinct telemetry root for each additional camera.
+**Starter 5:** Include its header and paste the commented wiring after `drivetrain`. The consumer preserves capture age in Phoenix time. For two cameras pass `std::vector<Vision::CameraConfig>{{"limelight-front"}, {"limelight-back"}}` as argument three. Set each simulated `cameraToRobot` transform and replace sample tags with field coordinates. `LimelightVisionIOSim` uses the supplied drivetrain pose, not independent ground truth. On hardware configure the mount on each Limelight.
+
+**Starter 6:** Declare `subsystems::ExampleElevatorSubsystem lift{batterySim};` and bind `lift.GoToHeightCommand(wpi::units::meter_t{0.4})` with `WhileTrue`. Establish zero at the bottom before starting; there is no automatic homing. Verify drum radius and carriage mass in `ElevatorMotorIOSim`. Support the load: release cuts power and gravity still acts.
 
 - [ ] **4. Build, then simulate** from the project root in PowerShell:
 
@@ -70,11 +85,12 @@ pathplanner::NamedCommands::registerCommand("Score", superstructure.ScoreWhenRea
 Use live NT4 or open the saved `.wpilog`. Compare the same time window in both.
 
 - [ ] Check `/ChargerLib/Build/` and connection Alerts first. Is this the right build and is the device online?
+- [ ] Compare `/ChargerLib/System/LoopTimeSeconds`, `/ChargerLib/System/CAN/Utilization` and `/ChargerLib/System/NTClients`. Read `/ChargerLib/Console` in the saved log for startup and explicit messages.
 - [ ] Plot `/ChargerLib/Robot/Disabled`, `/ChargerLib/Match/TimeSeconds` and `/ChargerLib/Power/BatteryVolts` together.
 - [ ] Compare the goal and output mode in `/Subsystems/<Name>/State` to voltage and motion in `/Subsystems/<Name>/MotorInputs`.
 - [ ] Under `/Subsystems/Superstructure/...` compare `WantedState`, `SystemState`, `AtGoal` and `BlockingReason`.
-- [ ] Under `/Subsystems/Vision/...` check `Connected`, `TagCount`, `Accepted` and `RejectionReason`. `FilteredPose` holds the last accepted estimate.
-- [ ] Drag `/Telemetry/ExamplePivot` into a Mechanism tab to check the measured angle.
+- [ ] Under `/Subsystems/Vision/<camera>/` check `Connected`, `TagCount`, `Accepted` and `RejectionReason`. `FilteredPose` holds the last accepted estimate.
+- [ ] Drag `/Telemetry/ExamplePivot` or `/Telemetry/ExampleElevator` into a Mechanism tab. In 3D compare `/Subsystems/Robot3D/Measured` with `/Subsystems/Robot3D/Setpoint` as robot-relative components in construction order. Generated drawings use the supplied name instead of `ExamplePivot` or `ExampleElevator`.
 
 ## Common Mistakes & How to Fix Them
 

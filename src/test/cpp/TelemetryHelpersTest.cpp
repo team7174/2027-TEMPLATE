@@ -1,4 +1,5 @@
 #include <limits>
+#include <thread>
 #include <map>
 #include <memory>
 #include <string>
@@ -12,10 +13,88 @@
 #include "wpi/datalog/DataLogReader.hpp"
 #include "wpi/datalog/DataLogWriter.hpp"
 #include "wpi/system/RobotController.hpp"
+#include "wpi/nt/IntegerTopic.hpp"
+#include "wpi/simulation/SimHooks.hpp"
 #include "wpi/tunables/MockTunableBackend.hpp"
 #include "wpi/tunables/TunableRegistry.hpp"
 #include "wpi/util/MemoryBuffer.hpp"
 #include "wpi/util/raw_ostream.hpp"
+
+TEST_CASE("Loop timing, system values, client census and timestamped console survive logging") {
+    using namespace wpi::units::literals;
+    struct Fixture {
+        wpi::nt::NetworkTableInstance nt = wpi::nt::NetworkTableInstance::Create();
+        Fixture() { wpi::sim::PauseTiming(); }
+        ~Fixture() { wpi::sim::ResumeTiming(); wpi::nt::NetworkTableInstance::Destroy(nt); }
+    } fixture;
+    auto nt = fixture.nt;
+    auto loops = nt.GetIntegerTopic("/ChargerLib/System/LoopOverruns").Subscribe(-1);
+    auto clients = nt.GetIntegerTopic("/ChargerLib/System/NTClientCount").Subscribe(-1);
+    auto names = nt.GetStringTopic("/ChargerLib/System/NTClients").Subscribe("missing");
+    auto disk = nt.GetDoubleTopic("/ChargerLib/System/DiskFreePercent").Subscribe(-2);
+    std::string bytes;
+    {
+        wpi::log::DataLogWriter writer{std::make_unique<wpi::util::raw_string_ostream>(bytes)};
+        chargerlib::TelemetryManager manager;
+        CHECK_THROWS(manager.SetLoopThreshold(0_s));
+        manager.Start(std::nullopt, writer, nt);
+        manager.Update();
+        CHECK(loops.Get() == 0);
+        CHECK(clients.Get() == 0);
+        CHECK(names.Get().empty());
+        CHECK(disk.Get() >= 0);
+        CHECK(disk.Get() <= 100);
+        CHECK(nt.GetTopic("/ChargerLib/System/CAN/BusOff").Exists());
+        wpi::sim::StepTiming(30_ms);
+        manager.Update();
+        CHECK(manager.LoopAlertActive());
+        CHECK(loops.Get() == 1);
+        manager.LogConsole("arm stopped");
+        manager.SetLoopThreshold(40_ms);
+        wpi::sim::StepTiming(30_ms);
+        manager.Update();
+        CHECK_FALSE(manager.LoopAlertActive());
+        CHECK(loops.Get() == 1);
+        struct Client {
+            wpi::nt::NetworkTableInstance instance = wpi::nt::NetworkTableInstance::Create();
+            ~Client() { instance.StopClient(); wpi::nt::NetworkTableInstance::Destroy(instance); }
+        } client;
+#ifdef _DEBUG
+        constexpr unsigned port = 47173;
+#else
+        constexpr unsigned port = 47174;
+#endif
+        nt.StartServer("", "127.0.0.1", "", port);
+        client.instance.SetServer("127.0.0.1", port);
+        client.instance.StartClient("ReplayTest");
+        for (int i = 0; i < 200 && nt.GetConnections().empty(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        wpi::sim::StepTiming(1_s);
+        manager.Update();
+        CHECK(clients.Get() == 1);
+        CHECK(names.Get().find("ReplayTest") != std::string::npos);
+        CHECK(names.Get().find("127.0.0.1") != std::string::npos);
+        manager.Close();
+        writer.Flush();
+    }
+    const std::span raw{reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()};
+    wpi::log::DataLogReader reader{wpi::util::MemoryBuffer::GetMemBufferCopy(raw)};
+    std::map<int, std::string> paths;
+    int entries = 0;
+    for (const auto& record : reader) {
+        wpi::log::StartRecordData start;
+        if (record.GetStartData(&start)) paths[start.entry] = start.name;
+        const auto& path = paths[record.GetEntry()];
+        if (path == "messages" || path == "/ChargerLib/Console") {
+            std::string_view text;
+            REQUIRE(record.GetString(&text));
+            CHECK(text == "arm stopped");
+            CHECK(record.GetTimestamp() > 0);
+            ++entries;
+        }
+    }
+    CHECK(entries == 2);
+}
 
 TEST_CASE("Build metadata identifies the binary, including archive fallback", "[telemetry]") {
     const auto info = chargerlib::BuildInfo::Current();
@@ -198,14 +277,19 @@ TEST_CASE("Tuning is opt-in, live and finite", "[telemetry]") {
     TunableRegistry::RegisterBackend(prefix, backend);
     TunableNumber fixed{"TestGains/Fixed", 0.25};
     CHECK_FALSE(fixed.IsEnabled());
+    CHECK_FALSE(fixed.HasChanged());
     CHECK(fixed.Get() == 0.25);
     TunableNumber live{"TestGains/P", 0.5, true};
     REQUIRE(live.IsEnabled());
+    CHECK(live.HasChanged());
+    CHECK_FALSE(live.HasChanged());
     TunableRegistry::Update();
     CHECK(live.Get() == 0.5);
     backend->SetDouble(prefix + "P", 0.75);
     TunableRegistry::Update();
     CHECK(live.Get() == 0.75);
+    CHECK(live.HasChanged());
+    CHECK_FALSE(live.HasChanged());
     backend->SetDouble(prefix + "P", nan);
     TunableRegistry::Update();
     CHECK(live.Get() == 0.5);

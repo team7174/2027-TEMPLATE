@@ -53,13 +53,33 @@ Run these separately from the root. Exit simulation before rebuilding or replaci
 
 Desktop support and the simulation GUI are enabled; debug simulation defaults off. Driver Station support is available but not enabled by default. Start disabled, assign the simulated controller to port 0 and check transitions through autonomous, teleop and disabled. The default drive command zeros velocity outside teleop. In teleop, A brakes, B points modules, D-pad up/down requests straight travel and left bumper reseeds heading. **View/Menu plus X/Y invokes SysId**; review or remove those bindings before driver practice.
 
+`RobotContainer` uses `SwerveInputStream` for field-centric teleop. Forward, left and counterclockwise are negative left Y, left X and right X respectively. The stream rescales a 10% radial translation deadband and a 10% turn deadband before applying the speed limits. The commented right-bumper `AimAt` example clears its target on release; leave it off if that button runs a mechanism.
+
 ### See what happened
 
 Connect AdvantageScope over NT4 to the running simulator on localhost or to the robot on the team network. For offline review, open a saved `.wpilog` from the run. Match `/ChargerLib/Build/` metadata to the binary (Git fields may be `unknown`). Plot `/ChargerLib/Robot/Disabled`, `/ChargerLib/Match/TimeSeconds` and `/ChargerLib/Power/BatteryVolts` together. Compare a mechanism's `State` with its `MotorInputs` under the telemetry root you configured. NT logging may also show an NT-prefixed copy.
 
 `Robot` starts `TelemetryManager` with `CAN_S0` in simulation and no power-distribution port on hardware. Do not expect `/ChargerLib/Power/ChannelAmps` on the real robot until you verify the wiring and opt in. Keep a single `TunableNumber` per key, enable tuning only for deliberate tests, bound `Get()` and apply units before use. It does not rewrite stored motor gains. Update a persistent `ConnectionAlertMonitor` with each device's unique name and `connected` flag every cycle, including reconnects. See the [compiled examples](ChargerLib/README.md#build-tuning-and-device-health).
 
+**SystemCore diagnostics.** Under `/ChargerLib/System/`, correlate `LoopTimeSeconds` and `LoopOverruns` with `CAN/Utilization`, CAN errors, `NTClientCount` and `NTClients`. Check `CPUPercent`, `RAMPercent`, `TemperatureCelsius` and `DiskFreePercent` on hardware. Negative readings indicate unavailable metrics. `telemetry.LogConsole(...)` records explicit messages, including startup, in `/ChargerLib/Console` and `messages` in the saved log; it does not redirect stdout.
+
+**Moving geometry.** Pivot and elevator use `ArmMotorIOSim` and `ElevatorMotorIOSim` with gravity and hard stops. Both self-register with the shared battery. The pivot calls `UpdateGains` only for changed PID tunables with `tuningEnabled` switched on. Leave this false for competition. In AdvantageScope use the `/Telemetry/` drawing for 2D. In a 3D field tab add the drivetrain pose and assign `/Subsystems/Robot3D/Measured` and `/Subsystems/Robot3D/Setpoint` to the model and its reference copy. `RobotComponent` batches robot-relative `Pose3d` transforms through one `Robot3DPoseLogger` in construction order. Match the model's component origins and order to the code.
+
+**Offline match replay.** See `[replay]` in `src/test/cpp/ExamplesTest.cpp`. The test writes a temporary `.wpilog`, reopens it twice with `LogReplayReader` and compares decisions including duplicate, disconnect and recovery. To inspect a match, open a copy with `LogReplayReader`, call `ForEach<chargerlib::VisionInputs>` on `/Subsystems/Vision/<camera>/Inputs` and feed a fresh `VisionPoseFilter` per camera in record order. Convert record nanoseconds to seconds for evaluation time, preserve the image timestamp and align the logged yaw rate to each sample. The fixture uses zero yaw rate. Never use the current clock for replay.
+
 ## Add a subsystem
+
+Run `python scripts/new_subsystem.py` for prompts or provide both `--name` and `--type` for unattended generation:
+
+```powershell
+python scripts/new_subsystem.py --name Wrist --type pivot --vendor talonfx --id 32 --bus canivore --ratio 20
+python scripts/new_subsystem.py --name Conveyor --type roller --vendor sparkflex --id 21 --follower-id 22 --bus CAN_S0 --ratio 4
+python scripts/new_subsystem.py --name Sight --type vision --output-root "$env:TEMP\7174-preview"
+```
+
+The standard-library script reads the six tested starters. Types: `roller`, `pivot`, `elevator`, `sensor`, `vision`, `superstructure`. Motor options select `talonfx` (Kraken X60), `talonfxs` (NEO JST), `sparkmax` (NEO) or `sparkflex` (Vortex). REV ports are `CAN_S0` through `CAN_S4`; the pivot CANcoder uses a separate CTRE bus for REV. `superstructure` also emits its roller and arm; motor flags configure the roller and the arm uses the same vendor with its own ID and ratio. Inspect all hardware constants, including follower direction. Sensor and vision take no motor flags.
+
+Paste the three output lines as the include and member below `batterySim` in `RobotContainer.hpp`, then the binding or name assignment after `auto teleop` in `RobotContainer.cpp`. The generator does not edit either file. The original six starters compile only in Catch2; generate or copy a starter to run it in Desktop Sim. Starter 5 automatically selects `LimelightVisionIOSim` there, with sample tags and independent MegaTag2 filtering for each camera. Starter 6 uses `ProfiledLinearMechanism` and assumes a zeroed carriage at startup.
 
 See the [Kickoff Day-1 Hardware Checklist](examples/START_HERE.md#kickoff-day-1-hardware-checklist). Copy the matching `.hpp` and `.cpp` from `examples/include/subsystems/` and `examples/cpp/subsystems/`. Starter 4 coordinates interacting mechanisms; Starter 5 connects Limelight vision to swerve.
 
@@ -67,7 +87,7 @@ See the [Kickoff Day-1 Hardware Checklist](examples/START_HERE.md#kickoff-day-1-
 2. `RobotContainer` already receives `Robot`'s shared `BatterySimManager&` and stores it as `batterySim`. Declare new loads below that reference, e.g. `subsystems::ExampleIntakeSubsystem intake{batterySim};`. Keep IO before mechanisms and registrations after the objects they read.
 3. Branch at construction with `wpi::RobotBase::IsReal()`. Create the appropriate vendor adapter on hardware and `MotorIOSim` with the matching model, inertia, `MotorConfig` and shared manager on desktop. Store the owning IO and retain a non-owning simulation pointer only for the simulated branch. See [Intake](ChargerLib/README.md#hardware-and-simulation-wiring).
 4. In subsystem periodic, advance profiles with elapsed seconds and call roller `Periodic()` even when disabled. Stop on interruption; require a fresh command after a fault. Bind commands in `ConfigureBindings()` with subsystem requirements and mode guards.
-5. Step each plant once per simulation interval before the robot-wide `batterySim.Update()`. `MotorIOSim` registers itself. Other plants need one retained `BatterySimManager::Registration` reading live supply amps. `Robot` already registers drive and steer via `robot::DriveSupplyCurrent`; do not count them twice or write battery voltage yourself.
+5. Step each plant once per simulation interval before the robot-wide `batterySim.Update()`. Only plants without automatic registration need a retained `BatterySimManager::Registration` reading live supply amps. `Robot` already registers drive and steer via `robot::DriveSupplyCurrent`; do not count them twice or write battery voltage yourself.
 6. Add Catch2 cases under `src/test/cpp/` for normal behavior, disable/re-enable, disconnect, invalid measurements and limits. Run the build, simulate the bindings and inspect telemetry before bench testing.
 
 To retire a subsystem, remove bindings, auto events and commands first. Remove callbacks and current registrations before their owners, then remove construction, sources and obsolete tests. Keep shared infrastructure used by other mechanisms. Rebuild and check that no stale command or dashboard selection still references it.

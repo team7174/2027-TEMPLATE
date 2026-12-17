@@ -18,6 +18,7 @@ Robot::Robot() : container{batterySim} {
     }
     // Hardware power logging stays opt-in until the SystemCore wiring is known.
     telemetry.Start(IsSimulation() ? std::optional{wpi::CANPort::CAN_S0} : std::nullopt);
+    telemetry.LogConsole(IsSimulation() ? "Team 7174: Desktop Sim started" : "Team 7174: SystemCore started");
 }
 
 void Robot::RobotPeriodic() {

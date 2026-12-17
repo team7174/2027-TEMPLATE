@@ -1,4 +1,7 @@
 #include <concepts>
+#include "chargerlib/vendors/rev/SparkAbsoluteEncoderIO.hpp"
+#include "chargerlib/vendors/ctre/TalonFXSMotorIO.hpp"
+#include "chargerlib/vendors/ctre/CANdiDigitalIO.hpp"
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -203,7 +206,10 @@ struct FakeSpark {
     inline static Slot lastSlot;
     inline static ::rev::PersistMode lastPersistMode;
 
-    FakeSpark(wpi::CANPort, int, Type) { ++constructions; }
+    inline static std::uint64_t stamp = 1;
+    inline static int offline = -1;
+    int id;
+    FakeSpark(wpi::CANPort, int device, Type) : id{device} { ++constructions; }
     Error SetCANTimeout(int) { return Error::kOk; }
     Error Configure(::rev::spark::SparkMaxConfig&, ::rev::ResetMode, ::rev::PersistMode persistMode) {
         ++configurations;
@@ -223,12 +229,12 @@ struct FakeSpark {
         return Error::kOk;
     }
     FakeSpark& GetEncoder() { return *this; }
-    ::rev::util::Signal<double> GetPosition() const { return SampleAt(1).turns; }
-    ::rev::util::Signal<double> GetVelocity() const { return SampleAt(1).rpm; }
-    ::rev::util::Signal<double> GetAppliedOutput() const { return SampleAt(1).duty; }
-    ::rev::util::Signal<double> GetBusVoltage() const { return SampleAt(1).busVolts; }
-    ::rev::util::Signal<double> GetOutputCurrent() const { return SampleAt(1).outputAmps; }
-    ::rev::util::Signal<double> GetMotorTemperature() const { return SampleAt(1).tempC; }
+    ::rev::util::Signal<double> GetPosition() const { return SampleAt(stamp).turns; }
+    ::rev::util::Signal<double> GetVelocity() const { return SampleAt(stamp).rpm; }
+    ::rev::util::Signal<double> GetAppliedOutput() const { return SampleAt(stamp).duty; }
+    ::rev::util::Signal<double> GetBusVoltage() const { return SampleAt(stamp).busVolts; }
+    ::rev::util::Signal<double> GetOutputCurrent() const { return SampleAt(stamp, 0).outputAmps; }
+    ::rev::util::Signal<double> GetMotorTemperature() const { return id == offline ? ::rev::util::Signal<double>{0, Error::kTimeout, stamp} : SampleAt(stamp).tempC; }
 };
 
 TEST_CASE("SPARK initialization is single-shot and fails closed", "[chargerlib][rev]") {
@@ -281,6 +287,11 @@ TEST_CASE("SPARK issues native setpoints in the correct control modes", "[charge
 template <typename Adapter>
 void SimSmokeTest(int id) {
     Adapter motor{wpi::CANPort::CAN_S0, id, {}};
+    chargerlib::rev::SparkAbsoluteEncoderIO absolute{motor.GetAbsoluteEncoder()};
+    chargerlib::AbsoluteEncoderInputs reading;
+    absolute.UpdateInputs(reading);
+    CHECK(std::isfinite(reading.absolutePosition.value()));
+    CHECK(std::isfinite(reading.velocity.value()));
     MotorInputs inputs;
     motor.UpdateInputs(inputs);
     motor.SetVoltage(0_V);
@@ -300,3 +311,51 @@ TEST_CASE("SPARK Flex and MAX instantiate on an explicit desktop CAN port", "[ch
 }
 
 }  // namespace
+TEST_CASE("SPARK group current, stale child, recovery and volatile tuning") {
+    using Adapter = chargerlib::rev::detail::SparkMotorIO<FakeSpark, ::rev::spark::SparkMaxConfig>;
+    FakeSpark::result = FakeSpark::Error::kOk;
+    FakeSpark::throws = false;
+    FakeSpark::configurations = 0;
+    Adapter adapter{wpi::CANPort::CAN_S0, 1, {}, {{2, true}, {3}}};
+    MotorInputs inputs;
+    adapter.UpdateInputs(inputs);
+    CHECK_FALSE(inputs.connected);
+    ++FakeSpark::stamp;
+    adapter.UpdateInputs(inputs);
+    CHECK(inputs.connected);
+    CHECK(inputs.currentDraw == 72_A);
+    FakeSpark::offline = 2;
+    adapter.UpdateInputs(inputs);
+    CHECK_FALSE(inputs.connected);
+    FakeSpark::offline = -1;
+    adapter.UpdateInputs(inputs);
+    ++FakeSpark::stamp;
+    adapter.UpdateInputs(inputs);
+    CHECK(inputs.connected);
+    MotorConfig config;
+    config.velocity.kS = 1_V;
+    adapter.UpdateGains(config.position, config.velocity);
+    adapter.UpdateGains(config.position, config.velocity);
+    CHECK(FakeSpark::configurations == 4);
+    CHECK(FakeSpark::lastPersistMode == ::rev::PersistMode::kNoPersistParameters);
+    config.position.kS = wpi::units::volt_t{NAN};
+    CHECK_THROWS(adapter.UpdateGains(config.position, config.velocity));
+    CHECK_THROWS(chargerlib::ValidateFollowers(1, {{2}, {2}}, 62));
+    CHECK_THROWS(chargerlib::ValidateFollowers(1, {{1}}, 62));
+}
+
+TEST_CASE("SPARK absolute signals use rotations per second; FXS requires commutation") {
+    using Absolute = chargerlib::rev::SparkAbsoluteEncoderIO;
+    auto data = SampleAt(4, 1.25);
+    auto sample = Absolute::Decode(data.turns, data.rpm);
+    CHECK(sample.connected);
+    CHECK(sample.absolutePosition == 0.25_tr);
+    CHECK(sample.velocity == 1350_tps);
+    CHECK_FALSE(Absolute::Decode(SampleAt(1, NAN).turns, data.rpm).connected);
+    CHECK_FALSE(Absolute::Decode(data.turns, {0, FakeSpark::Error::kTimeout, 2}).connected);
+    using FXS = chargerlib::ctre::TalonFXSMotorIO;
+    CHECK_THROWS(FXS::BuildConfiguration({}));
+    const auto cfg = FXS::BuildConfiguration({.gearRatio = 8}, ::ctre::phoenix6::signals::MotorArrangementValue::NEO_JST);
+    CHECK(cfg.ExternalFeedback.SensorToMechanismRatio.value() == 8);
+    static_assert(std::derived_from<chargerlib::ctre::CANdiDigitalIO, chargerlib::DigitalSensorIO>);
+}

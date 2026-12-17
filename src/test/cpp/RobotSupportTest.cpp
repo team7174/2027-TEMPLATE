@@ -8,6 +8,19 @@
 
 using namespace wpi::units::literals;
 
+TEST_CASE("Default drive maps Xbox signs and rejects stick drift", "[template]") {
+    chargerlib::SwerveInputStream stream;
+    stream.Deadband(0.10).Scale(4_mps, 6_rad_per_s);
+    const auto idle = robot::DriverVelocity(stream, 0.06, -0.06, 0.10, {}, {});
+    CHECK(idle.vx == 0_mps);
+    CHECK(idle.vy == 0_mps);
+    CHECK(idle.omega == 0_rad_per_s);
+    const auto straight = robot::DriverVelocity(stream, -1, 0, -1, {}, {});
+    CHECK(straight.vx == 4_mps);
+    CHECK(straight.omega == 6_rad_per_s);
+    CHECK(robot::DriverVelocity(stream, 0, 1, 0, {}, {}).vy == -4_mps);
+}
+
 TEST_CASE("Direct teleop and repeated cancellation leave no active auto", "[template]") {
     CHECK(std::string_view{robot::kDefaultAuto}.empty());
     struct Scheduler {

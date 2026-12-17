@@ -5,6 +5,7 @@
 #pragma once
 
 #include "chargerlib/core/BatterySimManager.hpp"
+#include "chargerlib/core/SwerveInputStream.hpp"
 #include "wpi/commands2/CommandPtr.hpp"
 #include "wpi/commands2/button/CommandXboxController.hpp"
 #include "wpi/tunables/Selectable.hpp"
@@ -17,6 +18,7 @@ private:
     wpi::units::radians_per_second_t MaxAngularRate = 0.75_tps; // 3/4 of a rotation per second max angular velocity
 
     /* Setting up bindings for necessary control of the swerve drive platform */
+    chargerlib::SwerveInputStream driveInput;
     swerve::requests::FieldCentric drive = swerve::requests::FieldCentric{}
         .WithDriveRequestType(swerve::DriveRequestType::OpenLoopVoltage); // Use open-loop control for drive motors
     swerve::requests::SwerveDriveBrake brake{};

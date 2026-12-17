@@ -1,7 +1,9 @@
 #pragma once
 
-// Starter 5: one camera, one filter. No drivetrain hardware belongs here.
+// Starter 5: one independent filter per camera. No drivetrain hardware belongs here.
 #include <array>
+#include <vector>
+#include "chargerlib/core/LimelightVisionIOSim.hpp"
 #include <functional>
 #include <memory>
 #include <string>
@@ -24,6 +26,14 @@ public:
     static wpi::units::second_t NtNow();
     static constexpr auto cameraName = "limelight-front"; // EDIT HERE: match the NT table.
 
+    struct CameraConfig {
+        std::string name;
+        chargerlib::CameraSimConfig simulation{};
+    };
+    ExampleVisionSubsystem(Supplier motion, Consumer accept, std::vector<CameraConfig> configs,
+                           Clock now = NtNow);
+    ~ExampleVisionSubsystem() override;
+
     // RobotContainer: declare after drivetrain. Preserve image age in Phoenix time.
     // using Vision = subsystems::ExampleVisionSubsystem;
     // Vision vision{[this] { auto s = drivetrain.GetState(); return Vision::Motion{s.Pose, s.Velocity.omega}; },
@@ -34,17 +44,16 @@ public:
     ExampleVisionSubsystem(std::unique_ptr<chargerlib::VisionIO> camera, Supplier motion,
                            Consumer accept, Clock now = NtNow, std::string name = cameraName);
     void Periodic() override;
-    bool DisconnectAlert() const { return alerts.IsActive(deviceName); }
+    bool DisconnectAlert(std::size_t index = 0) const;
 
 private:
-    std::unique_ptr<chargerlib::VisionIO> io;
+    struct Camera;
+    void AddCamera(std::string name, std::unique_ptr<chargerlib::VisionIO> io,
+                   chargerlib::LimelightVisionIOSim* sim = nullptr);
     Supplier readMotion;
     Consumer addPose;
     Clock clockNow;
-    std::string deviceName;
-    chargerlib::VisionPoseFilter filter;
     chargerlib::ConnectionAlertMonitor alerts;
-    chargerlib::StructLogger<chargerlib::VisionInputs> inputsLog{"/Subsystems/Vision/Inputs"};
-    chargerlib::StructLogger<wpi::math::Pose2d> poseLog{"/Subsystems/Vision/FilteredPose"};
+    std::vector<std::unique_ptr<Camera>> cameras;
 };
 }  // namespace subsystems
