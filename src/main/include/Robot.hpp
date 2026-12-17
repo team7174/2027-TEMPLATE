@@ -6,6 +6,8 @@
 
 #include "RobotContainer.hpp"
 
+#include "chargerlib/core/BatterySimManager.hpp"
+#include "chargerlib/core/TelemetryManager.hpp"
 #include "ctre/phoenix6/HootAutoReplay.hpp"
 #include "wpi/commands2/CommandPtr.hpp"
 #include "wpi/framework/TimedRobot.hpp"
@@ -14,6 +16,7 @@ class Robot : public wpi::TimedRobot {
 public:
     Robot();
     void RobotPeriodic() override;
+    void SimulationPeriodic() override;
     void DisabledInit() override;
     void DisabledPeriodic() override;
     void DisabledExit() override;
@@ -31,6 +34,8 @@ private:
     ctre::phoenix6::HootReplay replay{"./logs/example.hoot"};
 
     wpi::cmd::Command *autonomousCommand;
+    chargerlib::BatterySimManager batterySim;
+    chargerlib::TelemetryManager telemetry;
     RobotContainer container;
 
     /* log and replay timestamp and Driver Station data */

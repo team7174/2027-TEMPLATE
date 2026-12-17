@@ -4,14 +4,24 @@
 
 #include "Robot.hpp"
 
+#include <optional>
+
 #include "wpi/commands2/CommandScheduler.hpp"
+#include "wpi/hardware/bus/CANPort.hpp"
 
 Robot::Robot() {
     AddPeriodic([this] { timeAndDSReplay.Update(); }, DEFAULT_PERIOD, -1_ms);
+    // Hardware power logging stays opt-in until the SystemCore wiring is known.
+    telemetry.Start(IsSimulation() ? std::optional{wpi::CANPort::CAN_S0} : std::nullopt);
 }
 
 void Robot::RobotPeriodic() {
     wpi::cmd::CommandScheduler::GetInstance().Run();
+    telemetry.Update();
+}
+
+void Robot::SimulationPeriodic() {
+    batterySim.Update();
 }
 
 void Robot::DisabledInit() {}
