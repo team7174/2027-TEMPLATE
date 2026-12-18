@@ -191,3 +191,10 @@ compile_commands.json
 # Local sim layout & Cline scratch plans
 simgui-ds.json
 implementation_plan.md
+
+# VitePress dependencies, generated site and copied assets
+/docs/node_modules/
+/docs/.vitepress/cache/
+/docs/.vitepress/dist/
+/docs/public/api/
+/docs/public/generator/

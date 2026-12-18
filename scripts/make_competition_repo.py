@@ -15,6 +15,9 @@ TEMPLATE = {
     'scripts/make_competition_repo.py', 'scripts/new_project.ps1',
     'tools/subsystem-generator.html', 'networktables.json', 'simgui.json',
     'simgui-window.json', 'simgui-ds.json', 'compile_commands.json',
+    '.github/workflows/docs.yml', 'docs/.vitepress', 'docs/package.json',
+    'docs/package-lock.json', 'docs/index.md', 'docs/start-here.md',
+    'docs/MECHANISMS.md', 'docs/public', 'docs/node_modules',
 }
 
 
@@ -60,6 +63,14 @@ def export(args):
         # Replace rather than follow a copied symlink back into the source tree.
         (stage / 'build.gradle').unlink()
         (stage / 'build.gradle').write_bytes(build)
+        # Keep the guide table useful after removing template-only pages.
+        readme = stage / 'README.md'
+        if readme.is_file() and not readme.is_symlink():
+            text = readme.read_text(encoding='utf-8')
+            for page in ('examples/START_HERE.md', 'docs/MECHANISMS.md'):
+                text = text.replace(f']({page})',
+                                    f'](https://github.com/team7174/2027-TEMPLATE/blob/main/{page})')
+            readme.write_text(text, encoding='utf-8')
         if args.init_git or args.remote:
             subprocess.run(['git', 'init'], cwd=stage, check=True)
         if args.remote:

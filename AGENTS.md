@@ -1,7 +1,8 @@
 # 2027-TEMPLATE — FRC Team 7174 (Charger Robotics)
 
 Use this guide for robot changes. Paths are relative to the project root.
-See `README.md` for setup, deployment and bench checks.
+See `README.md` for setup, `docs/MECHANISMS.md` for starters, `docs/DEBUGGING.md`
+for pit diagnostics and `docs/KICKOFF_CHECKLIST.md` for hardware and match checks.
 
 ## Project layout and starters
 
