@@ -30,6 +30,13 @@ and button conflicts. The second writes the files, container wiring and Catch2 e
 Without `--wire`, the script writes the subsystem and test but only prints wiring instructions.
 Motor starters share Right Bumper by default; sensors and vision update without a button.
 
+- Add `--thermal-cutoff 80` for an optional Celsius trip. Verify the limit for your motor.
+- For pivot or elevator, `--profile exponential` uses starter voltage gains in output units.
+  Replace them with measured gains. Omit it for the usual trapezoid.
+- Open `tools/subsystem-generator.html` offline. Choose a motor (`--motor krakenx44`, for example)
+  and vary the preview load to compare tracking, gravity and supply current. [Open in ReCalc](https://www.reca.lc/)
+  opens the matching online calculator. Neither estimate replaces testing on the robot.
+
 ## Copy and wire by hand
 
 1. Copy the matching `.hpp` and `.cpp` into `src/main/include/subsystems/` and

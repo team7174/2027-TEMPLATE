@@ -10,11 +10,25 @@
 #include "wpi/commands2/Commands.hpp"
 #include "wpi/tunables/Tunables.hpp"
 #include "pathplanner/lib/auto/AutoBuilder.h"
+#include "pathplanner/lib/commands/PathPlannerAuto.h"
 
-RobotContainer::RobotContainer(chargerlib::BatterySimManager& battery) : batterySim{battery}
+std::vector<std::string> RobotContainer::LoadAutos()
 {
-    autoChooser = pathplanner::AutoBuilder::buildAutoChooser(robot::kDefaultAuto);
-    wpi::tunables::Publish("Auto Mode", autoChooser);
+    // Construct once after drivetrain configuration. The scheduler borrows these commands.
+    std::vector<std::string> names{"None"};
+    for (const auto& name : pathplanner::AutoBuilder::getAllAutoNames()) {
+        if (name.empty() || name == names.front() || autos.contains(name)) continue;
+        autos.emplace(name, std::make_unique<pathplanner::PathPlannerAuto>(name));
+        names.push_back(name);
+    }
+    return names;
+}
+
+RobotContainer::RobotContainer(chargerlib::BatterySimManager& battery)
+    : batterySim{battery}, autoChooser{LoadAutos()}
+{
+    if (autos.contains(robot::kDefaultAuto)) autoChooser.SetDefault(robot::kDefaultAuto);
+    wpi::tunables::Publish("Auto Mode", autoChooser.Tunable());
 
     ConfigureBindings();
 }
@@ -79,5 +93,6 @@ void RobotContainer::ConfigureBindings()
 
 wpi::cmd::Command *RobotContainer::GetAutonomousCommand()
 {
-    return autoChooser.GetSelected();
+    const auto selected = autos.find(autoChooser.GetSelected());
+    return selected == autos.end() ? nullptr : selected->second.get();
 }

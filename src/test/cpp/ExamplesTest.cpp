@@ -3,6 +3,11 @@
 #include "chargerlib/mechanisms/MechanismPresets.hpp"
 #include "subsystems/ExampleElevatorSubsystem.hpp"
 #include "chargerlib/core/LogReplayReader.hpp"
+#include "chargerlib/core/LoggedAutoChooser.hpp"
+#include "chargerlib/swerve/SwerveDiagnostics.hpp"
+#include "wpi/tunables/MockTunableBackend.hpp"
+#include "wpi/tunables/TunableRegistry.hpp"
+#include "wpi/tunables/Tunables.hpp"
 #include "wpi/datalog/DataLogWriter.hpp"
 #include "wpi/util/raw_ostream.hpp"
 #include <filesystem>
@@ -74,6 +79,62 @@ struct Desktop {
     }
 };
 }  // namespace
+
+TEST_CASE("Examples: wheel slip and impact diagnostics", "[examples]") {
+    using namespace wpi::units;
+    using wpi::math::Translation2d;
+    chargerlib::SwerveSkidDetector skid{{Translation2d{0_m, 0.5_m}, Translation2d{0_m, -0.5_m},
+                                         Translation2d{0_m, 0.25_m}, Translation2d{0_m, -0.25_m}}};
+    std::array<wpi::math::SwerveModuleVelocity, 4> wheels{};
+    wheels[0].velocity = 0.02_mps;
+    CHECK(skid.Update(wheels, {}).skidRatio == 1);
+    wheels[0].velocity = 1_mps;
+    wheels[1].velocity = 3_mps;
+    wheels[2].velocity = 1.5_mps;
+    wheels[3].velocity = 2.5_mps;
+    const radians_per_second_t omega{2};
+    CHECK_FALSE(skid.Update(wheels, omega).isSkidding);
+    wheels[1].velocity = 5_mps;
+    CHECK(skid.Update(wheels, omega).isSkidding);
+    CHECK(skid.Update(wheels, omega).skidRatio == 2);
+
+    chargerlib::CollisionDetector impact{chargerlib::HorizontalJerk{45}, 100_ms};
+    CHECK_FALSE(impact.Update({}, {}, 100_ms).collisionDetected);
+    const auto hit = impact.Update(3_mps_sq, 4_mps_sq, 100_ms);
+    CHECK(hit.jerk.value() == 50);
+    CHECK(hit.collisionDetected);
+    CHECK(impact.Update(hit.ax, hit.ay, 50_ms).collisionDetected);
+    CHECK_FALSE(impact.Update(hit.ax, hit.ay, 50_ms).collisionDetected);
+    CHECK_FALSE(impact.Update({}, {}, 0_ms).collisionDetected);
+    CHECK(impact.Update(hit.ax, hit.ay, 20_ms).jerk.value() == 0);
+}
+
+TEST_CASE("Examples: dashboard auto selection reaches both sinks", "[examples]") {
+    using namespace wpi::tunables;
+    auto backend = std::make_shared<MockTunableBackend>();
+    const auto prefix = GetTable().GetPath() + "ExampleAuto/";
+    TunableRegistry::RegisterBackend(prefix, backend);
+    auto nt = wpi::nt::NetworkTableInstance::GetDefault();
+    std::string bytes;
+    wpi::log::DataLogWriter log{std::make_unique<wpi::util::raw_string_ostream>(bytes)};
+    auto selected = nt.GetStringTopic("/ChargerLib/Auto/Selected").Subscribe("");
+    auto options = nt.GetStringArrayTopic("/ChargerLib/Auto/Options").Subscribe({});
+    const std::vector<std::string> names{"None", "Taxi"};
+    chargerlib::LoggedAutoChooser chooser{names, log, nt};
+    Publish("ExampleAuto", chooser.Tunable());
+    TunableRegistry::Update();
+    CHECK(selected.Get() == "None");
+    CHECK(options.Get() == names);
+    log.Flush();
+    const auto initial = bytes.size();
+    backend->SetString(prefix + "selected", "Taxi");
+    TunableRegistry::Update();
+    CHECK(chooser.GetSelected() == "Taxi");
+    CHECK(selected.Get() == "Taxi");
+    log.Flush();
+    CHECK(bytes.find("Taxi", initial) != std::string::npos);
+    CHECK(bytes.find("None", initial) != std::string::npos);
+}
 
 TEST_CASE("Examples: turret wraps within travel and drops stale requests", "[examples]") {
     using Mode = chargerlib::TurretMode;

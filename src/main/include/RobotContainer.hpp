@@ -4,11 +4,15 @@
 
 #pragma once
 
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
 #include "chargerlib/core/BatterySimManager.hpp"
+#include "chargerlib/core/LoggedAutoChooser.hpp"
 #include "chargerlib/core/SwerveInputStream.hpp"
 #include "wpi/commands2/CommandPtr.hpp"
 #include "wpi/commands2/button/CommandXboxController.hpp"
-#include "wpi/tunables/Selectable.hpp"
 #include "subsystems/CommandSwerveDrivetrain.hpp"
 #include "SwerveTelemetry.hpp"
 
@@ -40,7 +44,9 @@ private:
     // Declare subsystems here, e.g. subsystems::ExampleIntakeSubsystem intake{batterySim};
 
     /* Path follower */
-    wpi::tunables::Selectable<wpi::cmd::Command *> autoChooser;
+    std::map<std::string, std::unique_ptr<wpi::cmd::Command>> autos;
+    chargerlib::LoggedAutoChooser autoChooser;
+    std::vector<std::string> LoadAutos();
 
 public:
     explicit RobotContainer(chargerlib::BatterySimManager& batterySim);

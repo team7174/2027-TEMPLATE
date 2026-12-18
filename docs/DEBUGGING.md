@@ -3,6 +3,8 @@
 Keep the robot disabled while inspecting faults. Open a saved `.wpilog` in AdvantageScope
 or connect live over NT4 (robot address on the field, `localhost` in Desktop Sim).
 Use the actual subsystem and camera names in place of `<Name>` and `<camera>`.
+AdvantageScope 2027 can read the `unit` metadata on scalar NT4 and WPILOG diagnostics.
+Check axes before comparing a ratio (0–1) with a percentage (0–100).
 
 1. **0–10 s: identify the run.** Check Alerts, `/ChargerLib/Build/Timestamp` and
    `/ChargerLib/Build/Commit`. If the commit is `unknown`, confirm the build separately.
@@ -17,6 +19,9 @@ Use the actual subsystem and camera names in place of `<Name>` and `<camera>`.
 
 | Question | Signals |
 | --- | --- |
+| Which auto? | Compare `/ChargerLib/Auto/Selected` with `/ChargerLib/Auto/Options`. `None` means no motion. |
+| Thermal cutoff? | Check the ChargerLib warning, `/Subsystems/<Name>/ThermalTripped` and motor temperature. Cool below cutoff minus margin (default 5 °C), then request again. |
+| Slip or impact? | When `SwerveDiagnosticsLogger` is wired, compare `SkidRatio` and `IsSkidding` with `Jerk` (m/s³) and `CollisionDetected` under `/ChargerLib/Swerve/`. |
 | Did a loop run late? | `/ChargerLib/System/LoopTimeSeconds`, `/ChargerLib/System/LoopThresholdSeconds`, `/ChargerLib/System/LoopOverruns` |
 | Did CAN or NT drop out? | `/ChargerLib/System/CAN/Utilization`, `/ChargerLib/System/CAN/BusOff`, `/ChargerLib/System/CAN/TxFull`, `/ChargerLib/System/NTClients` |
 | Which load drew power? | `/ChargerLib/Power/ChannelAmps` requires a working, configured distribution port. |

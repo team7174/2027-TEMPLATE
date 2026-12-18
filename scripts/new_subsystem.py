@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate Team 7174 C++ from the same starters that Catch2 exercises."""
 import argparse
+import base64
 import difflib
 import math
 import re
@@ -10,22 +11,34 @@ ROOT = Path(__file__).resolve().parents[1]
 STARTERS = dict(roller='Intake', pivot='Pivot', elevator='Elevator', sensor='Gate',
                 vision='Vision', superstructure='Superstructure', turret='Turret', flywheel='Intake')
 MODELS = dict(talonfx='KrakenX60', talonfxs='NEO', sparkflex='NeoVortex', sparkmax='NEO')
+MOTORS = dict(krakenx60='KrakenX60', krakenx44='KrakenX44', neovortex='NeoVortex', neo='NEO', minion='Minion')
+CONTROLLERS = dict(krakenx60='talonfx', krakenx44='talonfx', neovortex='sparkflex', neo='sparkmax', minion='talonfxs')
 RATIOS = dict(roller=4., pivot=20., elevator=10., superstructure=4., turret=20., flywheel=1.)
 
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--name', help='base name, e.g. Wrist')
+    parser.add_argument('--notes64', help='UTF-8 header comments encoded by the offline generator')
     parser.add_argument('--type', choices=STARTERS)
     parser.add_argument('--vendor', choices=MODELS)
     parser.add_argument('--id', type=int)
     parser.add_argument('--follower-id', type=int)
     parser.add_argument('--bus', help='CTRE bus name or REV CAN_S0 through CAN_S4')
     parser.add_argument('--ratio', type=float, help='motor turns per output turn')
+    parser.add_argument('--motor', choices=MOTORS, help='motor preset; defaults to the vendor starter')
+    parser.add_argument('--thermal-cutoff', type=float, help='optional cutoff temperature in degrees Celsius')
+    parser.add_argument('--profile', choices=('trapezoidal', 'exponential'), help='pivot or elevator only')
     parser.add_argument('--output-root', type=Path, default=ROOT)
     parser.add_argument('--wire', action='store_true', help='preview generation and project wiring as a diff')
     parser.add_argument('--apply', action='store_true', help='write the --wire preview')
     a = parser.parse_args()
+    try:
+        a.notes = base64.b64decode(a.notes64 or '', validate=True).decode('utf-8')
+    except ValueError:
+        parser.error('invalid encoded notes')
+    if '\r' in a.notes or '\0' in a.notes:
+        parser.error('invalid control character in notes')
     if a.apply and not a.wire:
         parser.error('--apply requires --wire')
     interactive = not (a.name and a.type)
@@ -48,10 +61,18 @@ def arguments():
         a.type = input('/'.join(STARTERS) + ' [pivot]: ').strip() or 'pivot'
     if a.type not in STARTERS:
         parser.error('unknown subsystem type')
+    if a.profile and a.type not in ('pivot', 'elevator'):
+        parser.error('--profile requires pivot or elevator')
+    if a.thermal_cutoff is not None and (not math.isfinite(a.thermal_cutoff) or a.thermal_cutoff <= 0):
+        parser.error('thermal cutoff must be positive and finite')
     if a.type not in RATIOS:
-        if any(x is not None for x in (a.vendor, a.id, a.follower_id, a.bus, a.ratio)):
+        if any(x is not None for x in (a.vendor, a.id, a.follower_id, a.bus, a.ratio, a.motor, a.thermal_cutoff)):
             parser.error('sensor and vision do not use motor flags')
         return a
+    if a.motor:
+        a.vendor = a.vendor or CONTROLLERS[a.motor]
+        if a.vendor != CONTROLLERS[a.motor] and not (a.vendor == 'talonfxs' and a.motor == 'neo'):
+            parser.error('incompatible motor and vendor')
     a.vendor = a.vendor or (input('/'.join(MODELS) + ' [talonfx]: ').strip() if interactive else '') or 'talonfx'
     if a.vendor not in MODELS:
         parser.error('unknown vendor')
@@ -78,9 +99,20 @@ def motor_source(source, kind, a):
     source = re.sub(r'#include "chargerlib/vendors/ctre/TalonFXMotorIO.hpp".*?(?=\n#include ")',
                     f'#include "chargerlib/vendors/{vendor}/{header}MotorIO.hpp"\n#include <vector>', source, flags=re.S)
     source = source.replace('    constexpr int id = 31;\n', '')
-    source = re.sub(r'config.gearRatio = [\d.]+;', f'config.gearRatio = {a.ratio};', source)
+    settings = f'config.gearRatio = {a.ratio};'
+    if a.thermal_cutoff is not None:
+        settings += f'\n    config.thermalCutoff = wpi::units::celsius_t{{{a.thermal_cutoff}}};'
+    source = re.sub(r'config.gearRatio = [\d.]+;', settings, source)
+    if a.profile == 'exponential':
+        angular = kind == 'pivot'
+        unit, velocity, acceleration = ('turns', '0.2_tps', '0.5_tr_per_s_sq') if angular else ('meters', '0.6_mps', '1_mps_sq')
+        end = '.absoluteZeroOffset = zeroReading' if angular else '.positionTolerance = 0.01_m'
+        model = (f',\n        // EDIT HERE: replace starter gains with measured output characteristics.\n'
+                 f'        .exponentialProfile = chargerlib::ExponentialProfileConfig<wpi::units::{unit}>{{\n'
+                 f'            .maxVoltage = 12_V, .kV = 12_V / {velocity}, .kA = 12_V / {acceleration}}}')
+        source = source.replace(end + '};', end + model + '};')
     count = 1 if a.follower_id is None else 2
-    source = source.replace('KrakenX60()', f'{MODELS[a.vendor]}({count})')
+    source = source.replace('KrakenX60()', f'{MOTORS.get(a.motor, MODELS[a.vendor])}({count})')
     source = source.replace('    // EDIT HERE: use NeoVortex() instead for a Vortex motor, even in simulation.\n', '')
     block = f'        const wpi::CANPort port = wpi::CANPort::{a.bus};\n' if rev else ''
     if not rev or kind in ('pivot', 'turret'):
@@ -91,7 +123,8 @@ def motor_source(source, kind, a):
         follower = '' if count == 1 else f'{{{a.follower_id}, false}}'
         args += f', std::vector<chargerlib::MotorFollower>{{{follower}}}'
     if a.vendor == 'talonfxs':
-        args += ', ::ctre::phoenix6::signals::MotorArrangementValue::NEO_JST'
+        arrangement = 'Minion_JST' if a.motor == 'minion' else 'NEO_JST'
+        args += f', ::ctre::phoenix6::signals::MotorArrangementValue::{arrangement}'
     block += f'        motor = std::make_unique<chargerlib::{vendor}::{adapter}MotorIO>({args});\n'
     ids = (i for i in range(33, 63) if i not in (a.id, a.follower_id))
     for field in {'pivot': ['encoder'], 'turret': ['encoderA', 'encoderB']}.get(kind, []):
@@ -130,6 +163,9 @@ def render(a):
             text = text.replace('example_sensor', name + '_sensor').replace('ExampleGateInputs', name + 'Inputs')
         if kind == 'superstructure':
             text = text.replace('ExampleIntakeSubsystem', name + 'RollerSubsystem').replace('ExamplePivotSubsystem', name + 'ArmSubsystem')
+        if ext == 'hpp' and a.notes:
+            notes = (re.sub(r'\\\s*$', '', line) for line in a.notes.split('\n'))
+            text = ''.join(f'// Note: {line}\n' for line in notes) + text
         files[Path('src/main') / directory / f'{cls}.{ext}'] = text
 
     qualified = (name + '_sensor' if kind == 'sensor' else 'subsystems') + '::' + cls
