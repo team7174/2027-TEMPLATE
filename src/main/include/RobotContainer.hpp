@@ -11,6 +11,7 @@
 #include "chargerlib/core/BatterySimManager.hpp"
 #include "chargerlib/core/LoggedAutoChooser.hpp"
 #include "chargerlib/core/SwerveInputStream.hpp"
+#include "chargerlib/swerve/SwerveDiagnostics.hpp"
 #include "wpi/commands2/CommandPtr.hpp"
 #include "wpi/commands2/button/CommandXboxController.hpp"
 #include "subsystems/CommandSwerveDrivetrain.hpp"
@@ -41,6 +42,10 @@ public:
 
 private:
     chargerlib::BatterySimManager& batterySim;
+    chargerlib::SwerveSkidDetector skid;
+    chargerlib::CollisionDetector impact{chargerlib::HorizontalJerk{250}, 100_ms};
+    chargerlib::SwerveDiagnosticsLogger diagnostics;
+    wpi::units::second_t lastAcceleration{};
     // Declare subsystems here, e.g. subsystems::ExampleIntakeSubsystem intake{batterySim};
 
     /* Path follower */
@@ -50,6 +55,7 @@ private:
 
 public:
     explicit RobotContainer(chargerlib::BatterySimManager& batterySim);
+    void PeriodicDiagnostics();
 
     wpi::cmd::Command *GetAutonomousCommand();
 

@@ -36,6 +36,12 @@ for pit diagnostics and `docs/KICKOFF_CHECKLIST.md` for hardware and match check
   factories. Declare requirements, stop on interruption and discard disabled requests.
 - Run the scheduler before updating telemetry. Preserve autonomous cancellation
   on teleop entry and the existing chooser's no-motion option.
+- Keep skid and collision reporting in `RobotContainer::PeriodicDiagnostics()`; match
+  Tuner module order and reset jerk across disabled or stale samples. Do not edit Tuner output.
+- Feed fresh IMU, radio and simulated current into `TelemetryManager`'s existing diagnostics.
+  Verify the PDH port. Keep radio and USB workers real-only, off-loop and read-only on active logs.
+- Keep both generator ramps in [0, 5] seconds, zero omitted. Check both preview modes and
+  run `python scripts/test_new_subsystem.py -v` with Chrome or Edge after generator changes.
 - Use `SwerveInputStream` once per teleop drive cycle. Preserve WPILib axis signs,
   field-relative feedback and the 10% deadband; don't apply a second deadband.
 

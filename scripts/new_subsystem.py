@@ -28,6 +28,9 @@ def arguments():
     parser.add_argument('--ratio', type=float, help='motor turns per output turn')
     parser.add_argument('--motor', choices=MOTORS, help='motor preset; defaults to the vendor starter')
     parser.add_argument('--thermal-cutoff', type=float, help='optional cutoff temperature in degrees Celsius')
+    for loop in ('open', 'closed'):
+        parser.add_argument(f'--{loop}-loop-ramp', type=float,
+                            help='seconds from neutral to full output (0..5, default 0)')
     parser.add_argument('--profile', choices=('trapezoidal', 'exponential'), help='pivot or elevator only')
     parser.add_argument('--output-root', type=Path, default=ROOT)
     parser.add_argument('--wire', action='store_true', help='preview generation and project wiring as a diff')
@@ -66,9 +69,16 @@ def arguments():
     if a.thermal_cutoff is not None and (not math.isfinite(a.thermal_cutoff) or a.thermal_cutoff <= 0):
         parser.error('thermal cutoff must be positive and finite')
     if a.type not in RATIOS:
-        if any(x is not None for x in (a.vendor, a.id, a.follower_id, a.bus, a.ratio, a.motor, a.thermal_cutoff)):
+        if any(x is not None for x in (a.vendor, a.id, a.follower_id, a.bus, a.ratio, a.motor,
+                                      a.thermal_cutoff, a.open_loop_ramp, a.closed_loop_ramp)):
             parser.error('sensor and vision do not use motor flags')
         return a
+    for loop in ('open', 'closed'):
+        key = f'{loop}_loop_ramp'
+        seconds = getattr(a, key)
+        if seconds is not None and not (math.isfinite(seconds) and 0 <= seconds <= 5):
+            parser.error(f'--{loop}-loop-ramp must be finite and in 0..5 seconds')
+        setattr(a, key, seconds or 0.0)
     if a.motor:
         a.vendor = a.vendor or CONTROLLERS[a.motor]
         if a.vendor != CONTROLLERS[a.motor] and not (a.vendor == 'talonfxs' and a.motor == 'neo'):
@@ -100,6 +110,9 @@ def motor_source(source, kind, a):
                     f'#include "chargerlib/vendors/{vendor}/{header}MotorIO.hpp"\n#include <vector>', source, flags=re.S)
     source = source.replace('    constexpr int id = 31;\n', '')
     settings = f'config.gearRatio = {a.ratio};'
+    for loop, seconds in [('open', a.open_loop_ramp), ('closed', a.closed_loop_ramp)]:
+        if seconds:
+            settings += f'\n    config.{loop}LoopRampPeriod = wpi::units::second_t{{{seconds}}};'
     if a.thermal_cutoff is not None:
         settings += f'\n    config.thermalCutoff = wpi::units::celsius_t{{{a.thermal_cutoff}}};'
     source = re.sub(r'config.gearRatio = [\d.]+;', settings, source)
@@ -166,6 +179,8 @@ def render(a):
         if ext == 'hpp' and a.notes:
             notes = (re.sub(r'\\\s*$', '', line) for line in a.notes.split('\n'))
             text = ''.join(f'// Note: {line}\n' for line in notes) + text
+        if ext == 'hpp' and kind in RATIOS and kind != 'superstructure' and (a.open_loop_ramp or a.closed_loop_ramp):
+            text = (f'// Motor ramps (s): open {a.open_loop_ramp}, closed {a.closed_loop_ramp}.\n' + text)
         files[Path('src/main') / directory / f'{cls}.{ext}'] = text
 
     qualified = (name + '_sensor' if kind == 'sensor' else 'subsystems') + '::' + cls

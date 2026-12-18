@@ -41,6 +41,8 @@ pre{margin:0;background:#050f1f;padding:16px;border-radius:9px;white-space:pre-w
 <label>Follower CAN ID<input id="follower" inputmode="numeric" placeholder="Optional"></label></div>
 <label>CAN bus / port<input id="bus" value="canivore" spellcheck="false"></label>
 <label>Gear ratio · motor turns per output turn<input id="ratio" value="20" inputmode="decimal"></label>
+<label>Open-Loop Ramp (s)<input id="openRamp" inputmode="decimal" placeholder="0 · off (0–5)"></label>
+<label>Closed-Loop Ramp (s)<input id="closedRamp" inputmode="decimal" placeholder="0 · off (0–5)"></label>
 <label>Thermal Cutoff (°C)<input id="cutoff" inputmode="decimal" placeholder="Off · e.g. 80"></label>
 <label id="profileRow">Profile Mode<select id="profile"><option>trapezoidal</option><option>exponential</option></select></label>
 </fieldset>
@@ -52,6 +54,7 @@ pre{margin:0;background:#050f1f;padding:16px;border-radius:9px;white-space:pre-w
 <div id="physics">
 <div class="bar"><b>Live Step-Response Preview</b><a id="recalc" href="https://www.reca.lc/arm" target="_blank" rel="noopener">Open in ReCalc ↗</a></div>
 <div id="loads">
+<label>Preview control<select id="loop"><option value="closed">Closed-loop tracking</option><option value="open">Open-loop 6 V step</option></select></label>
 <label>Mass (kg)<input id="mass" inputmode="decimal" value="1"></label>
 <label>Arm length (m)<input id="length" inputmode="decimal" value="0.5"></label>
 <label>Drum radius (m)<input id="radius" inputmode="decimal" value="0.025"></label>
@@ -76,7 +79,7 @@ const ratios = {roller:4, pivot:20, elevator:10, turret:20, flywheel:1, superstr
 const rev = () => value('vendor').startsWith('spark');
 const profiled = kind => ['pivot','elevator'].includes(kind);
 const positive = s => /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(s) && Number.isFinite(+s) && +s > 0;
-const literal = r => r < 1e-4 || r >= 1e16 ? r.toExponential().replace(/e-(\d)$/, 'e-0$1')
+const literal = r => r === 0 ? '0.0' : r < 1e-4 || r >= 1e16 ? r.toExponential().replace(/e-(\d)$/, 'e-0$1')
                                           : Number.isInteger(r) ? r+'.0' : String(r);
 // WPILib Alpha 8 DCMotor: factory, controller, RPM, N·m, stall A, free A.
 const models = {
@@ -96,6 +99,11 @@ function validate() {
   if (ids.some(id => !/^\d+$/.test(id) || +id > 62) || +ids[0] === +ids[1]) return 'Enter distinct integer CAN IDs from 0 to 62.';
   if (rev() ? !/^CAN_S[0-4]$/.test(value('bus')) : !/^[a-zA-Z0-9_.-]+$/.test(value('bus'))) return rev() ? 'Use CAN_S0 through CAN_S4.' : 'Use letters, digits, dots, underscores or hyphens for the CAN bus.';
   if (!positive(value('ratio'))) return 'Gear ratio must be positive and finite.';
+  for (const id of ['openRamp','closedRamp']) {
+    const s = value(id);
+    if (s && (!/^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(s) || !(+s >= 0 && +s <= 5)))
+      return 'Ramp periods must be finite and in 0–5 seconds.';
+  }
   if (value('cutoff') && !positive(value('cutoff'))) return 'Thermal cutoff must be positive and finite.';
   return '';
 }
@@ -108,6 +116,10 @@ function command(name, kind) {
     const bus = value('bus');
     cmd += ` --bus${bus.startsWith('-') ? '=' : ' '}${bus} --ratio ${value('ratio')}`;
     cmd += ` --motor ${value('model')}`;
+    for (const mode of ['open','closed']) {
+      const seconds = +value(mode+'Ramp');
+      if (seconds) cmd += ` --${mode}-loop-ramp ${literal(seconds)}`;
+    }
     if (value('cutoff')) cmd += ` --thermal-cutoff ${value('cutoff')}`;
     if (profiled(kind)) cmd += ` --profile ${value('profile')}`;
   }
@@ -133,6 +145,15 @@ function render(name, kind, leader, follower, ratio, child = '') {
   if (factory === 'Minion') cpp = cpp.replace('::NEO_JST','::Minion_JST');
   if (value('cutoff')) cpp = cpp.replace('config.gearRatio = @ratio@;',
     `config.gearRatio = @ratio@;\n    config.thermalCutoff = wpi::units::celsius_t{${literal(+value('cutoff'))}};`);
+  const open = +value('openRamp'), closed = +value('closedRamp');
+  let rampNote = '';
+  if (ratios[kind] && kind !== 'superstructure' && (open || closed)) {
+    rampNote = `// Motor ramps (s): open ${literal(open)}, closed ${literal(closed)}.\n`;
+    let settings = 'config.gearRatio = @ratio@;';
+    for (const [mode,seconds] of [['open',open],['closed',closed]])
+      if (seconds) settings += `\n    config.${mode}LoopRampPeriod = wpi::units::second_t{${literal(seconds)}};`;
+    cpp = cpp.replace('config.gearRatio = @ratio@;',settings);
+  }
   if (!child && profiled(kind) && value('profile') === 'exponential') {
     const [end,unit,v,a] = kind === 'pivot' ? ['.absoluteZeroOffset = zeroReading','turns','0.2_tps','0.5_tr_per_s_sq']
                                            : ['.positionTolerance = 0.01_m','meters','0.6_mps','1_mps_sq'];
@@ -143,7 +164,7 @@ function render(name, kind, leader, follower, ratio, child = '') {
   }
   const base = name + 'Subsystem';
   const notes = value('notes').split('\n').map(line => `// Note: ${line.replace(/\\\s*$/, '')}\n`).join('');
-  files.push([child+'.hpp', `src/main/include/subsystems/${base}.hpp`, (value('notes') ? notes : '') + fill(header)],
+  files.push([child+'.hpp', `src/main/include/subsystems/${base}.hpp`, rampNote + (value('notes') ? notes : '') + fill(header)],
              [child+'.cpp', `src/main/cpp/subsystems/${base}.cpp`, fill(cpp)],
              [child+' Catch2', `src/test/cpp/${base}Test.cpp`, fill(test)]);
   if (!child) files.push(['RobotContainer', 'RobotContainer.txt', fill(wiring)]);
@@ -168,22 +189,27 @@ function simulate(kind) {
   const free = rpm*tau/60/gear, resistance = 12/stall, kt = torque/stall;
   const available = count*gear*kt*Math.min(80,Math.sqrt(480/resistance));
   const dt = .0005, samples = [], steps = 6000;
+  const open = value('loop') === 'open', ramp = +value(value('loop')+'Ramp');
+  const slew = ramp ? 12*dt/ramp : Infinity;
+  let applied = 0;
   let ref = profiled(kind) ? 0 : target, rate = 0, angle = 0, omega = 0, peak = 0, outside = 0;
   for (let i=0; i<=steps; ++i) {
     const measured = speed ? omega/tau : angle*scale;
     // Output-shaft voltage feedback plus model velocity feedforward on rollers.
-    const request = speed ? .2*(ref-measured)+(12-idle*resistance)*ref*tau/free
+    const request = open ? 6 : speed ? .2*(ref-measured)+(12-idle*resistance)*ref*tau/free
                           : (lift ? 6 : pivot ? 60 : 24)*(ref-measured)/(scale*tau);
     const emf = (12-idle*resistance)*omega/free;
-    const raw = (Math.max(-12,Math.min(12,request))-emf)/resistance;
+    const limited = Math.max(applied-slew,Math.min(applied+slew,request));
+    const raw = (Math.max(-12,Math.min(12,limited))-emf)/resistance;
     // Solve (emf + R I) I <= 12 V * 40 A, then apply the stator cap.
     const root = Math.sqrt(emf**2 + 4*resistance*480);
     const amps = Math.max(-80,(-emf-root)/(2*resistance),Math.min(80,raw,(root-emf)/(2*resistance)));
-    const supply = count*Math.max(0,(emf+resistance*amps)*amps/12);
+    applied = emf+resistance*amps;
+    const supply = count*Math.max(0,applied*amps/12);
     if (![measured,supply,free,available].every(Number.isFinite) || available <= 0) return null;
-    if (i%10 === 0) samples.push([ref,measured,supply]);
+    if (i%10 === 0) samples.push([open ? request : ref,open ? applied : measured,supply]);
     peak = Math.max(peak,supply);
-    if (Math.abs(measured-target) > target*.02) outside = i*dt;
+    if (open ? Math.abs(applied-request) > .12 : Math.abs(measured-target) > target*.02) outside = i*dt;
     const gravity = pivot ? load*Math.cos(angle) : load;
     omega += dt*(count*gear*kt*(amps-idle*omega/free)-gravity)/inertia;
     angle += dt*omega;
@@ -243,7 +269,7 @@ function preview() {
       ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth=1;
     }
   }
-  plot(34,105,[[1,`Measured (${unit})`,'#80ebc7'],[0,'Setpoint · dashed','#ffcf53']]);
+  plot(34,105,[[1,value('loop') === 'open' ? 'Applied (V)' : `Measured (${unit})`,'#80ebc7'],[0,'Setpoint · dashed','#ffcf53']]);
   plot(180,82,[[2,'Supply current (A)','#86caff']]);
   ctx.textAlign='center'; for(let i=0;i<=3;i++) ctx.fillText(i+' s',x(i/3),282);
 }

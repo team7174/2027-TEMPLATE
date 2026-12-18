@@ -18,6 +18,11 @@ For a **WCP ThroughBore by CANcoder**, use `chargerlib::ctre::CANcoderIO`, not d
 Apply the absolute offset once. For a turret, `Robot3DPoseLogger::ComputeChain()` composes
 each local transform with the previous pose. Build measured and target chains in the same order.
 
+Use `DutyCycleAbsoluteEncoderIO` for PWM absolute feedback on DIO. For two axes,
+`DoubleJointedArm` solves reach and height; `DifferentialMechanism` mixes tilt and twist.
+Zero both shafts first. `ShootOnTheMove` predicts field-relative lead (require `converged`);
+`LqrController` regulates velocity or position and velocity from measured plant gains.
+
 ## Generate from the template root
 
 ```powershell
@@ -31,6 +36,10 @@ Without `--wire`, the script writes the subsystem and test but only prints wirin
 Motor starters share Right Bumper by default; sensors and vision update without a button.
 
 - Add `--thermal-cutoff 80` for an optional Celsius trip. Verify the limit for your motor.
+- `--open-loop-ramp 0.2` limits voltage commands; `--closed-loop-ramp 0.4` limits position
+  and velocity output. Each is seconds from neutral to full output (0–5, default 0 = off).
+  Disable stops immediately. Select the matching preview control to compare the response.
+  For a superstructure both child motors receive the ramps.
 - For pivot or elevator, `--profile exponential` uses starter voltage gains in output units.
   Replace them with measured gains. Omit it for the usual trapezoid.
 - Open `tools/subsystem-generator.html` offline. Choose a motor (`--motor krakenx44`, for example)

@@ -39,8 +39,13 @@ Skip these setup steps if you already have a standalone export.
       Review module order, offsets, gearing, inversion and gyro sign against the real chassis.
 - [ ] Update `src/main/deploy/pathplanner/settings.json` with measured mass, moment of inertia,
       dimensions and gearing. Review `navgrid.json` and the field frame.
-- [ ] In `Robot.cpp`, replace the real-hardware `std::nullopt` in `telemetry.Start(...)`
-      with the verified PDH `wpi::CANPort` in a `std::optional`. Don't assume the sim port.
+- [ ] Verify the PDH matches `kPowerPort` in `Robot.cpp` (default `CAN_S0`) and check
+      total current under load. Confirm USB logging in `/u/logs` without storage alerts.
+- [ ] Verify the VH-109 responds at `http://10.TE.AM.1/status` (`10.71.74.1` for 7174).
+      Confirm `/ChargerLib/System/Radio/Available` and `Linked` on hardware.
+- [ ] Match the SystemCore onboard IMU mount to `onboardImu` (default landscape).
+      Check `Connected`, yaw direction and pitch/roll axes under `/ChargerLib/System/IMU/`.
+      This diagnostic is separate from the drivetrain Pigeon.
 - [ ] Check each Limelight's mount, transform, NT team, unique name and heartbeat.
       Set field bounds in each camera filter. Test yaw direction, capture age and rejection.
 - [ ] Remove the four **View/Menu + X/Y** SysId bindings in `RobotContainer.cpp` before practice.

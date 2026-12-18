@@ -4,6 +4,16 @@
 #include "subsystems/ExampleElevatorSubsystem.hpp"
 #include "chargerlib/core/LogReplayReader.hpp"
 #include "chargerlib/core/LoggedAutoChooser.hpp"
+#include "chargerlib/core/BatteryHealthMonitor.hpp"
+#include "chargerlib/core/DutyCycleAbsoluteEncoderIO.hpp"
+#include "chargerlib/core/LqrController.hpp"
+#include "chargerlib/core/MotorIOSim.hpp"
+#include "chargerlib/core/ShootOnTheMove.hpp"
+#include "chargerlib/mechanisms/DifferentialMechanism.hpp"
+#include "chargerlib/mechanisms/DoubleJointedArm.hpp"
+#include "chargerlib/swerve/TiltScaledOdometry.hpp"
+#include "wpi/simulation/DutyCycleEncoderSim.hpp"
+#include <catch2/catch_approx.hpp>
 #include "chargerlib/swerve/SwerveDiagnostics.hpp"
 #include "wpi/tunables/MockTunableBackend.hpp"
 #include "wpi/tunables/TunableRegistry.hpp"
@@ -79,6 +89,95 @@ struct Desktop {
     }
 };
 }  // namespace
+
+TEST_CASE("Examples: battery load steps and absolute DIO recovery", "[examples]") {
+    Desktop desktop;
+    chargerlib::BatteryHealthMonitor health;
+    health.Update(Power::GetVInVoltage(), 0_A);
+    auto load = desktop.battery.Register([] { return 50_A; });
+    desktop.battery.Update();
+    CHECK(health.Update(Power::GetVInVoltage(), 50_A).estimatedInternalResistanceOhms == Catch::Approx(.02));
+    CHECK(health.Update(8_V, 60_A).weakBattery);
+    CHECK(health.AlertActive());
+
+    chargerlib::DutyCycleAbsoluteEncoderIO encoder{1, 0.25_tr, true};
+    wpi::sim::DutyCycleEncoderSim pin{1};
+    chargerlib::AbsoluteEncoderInputs feedback;
+    pin.SetConnected(false);
+    encoder.UpdateInputs(feedback);
+    CHECK_FALSE(feedback.connected);
+    pin.Set(.5);
+    pin.SetConnected(true);
+    encoder.UpdateInputs(feedback);
+    REQUIRE(feedback.connected);
+    CHECK(feedback.absolutePosition.value() == Catch::Approx(.75));
+    CHECK(feedback.velocity == 0_tps);
+}
+
+TEST_CASE("Examples: paired axes share battery and discard disabled requests", "[examples]") {
+    using namespace wpi::units;
+    Desktop desktop;
+    const auto model = wpi::math::DCMotor::KrakenX60();
+    chargerlib::MotorIOSim a{model, kilogram_square_meter_t{.1}, {}, desktop.battery};
+    chargerlib::MotorIOSim b{model, kilogram_square_meter_t{.1}, {}, desktop.battery};
+    auto tick = [&](auto& pair) {
+        pair.Periodic();
+        a.Step(20_ms);
+        b.Step(20_ms);
+        desktop.battery.Update();
+    };
+    SECTION("Elbow branch and reach") {
+        chargerlib::DoubleJointedArm arm{a, b, {1_m, 1_m}};
+        const auto xy = arm.ForwardKinematics(.25_tr, -.25_tr);
+        REQUIRE(arm.SetTarget(xy, true));
+        tick(arm);
+        CHECK(Power::GetVInVoltage() < 12_V);
+        CHECK_FALSE(arm.SetTarget(wpi::math::Translation2d{3_m, 0_m}, false));
+        tick(arm);
+        CHECK_FALSE(arm.AtGoal());
+        CHECK(Power::GetVInVoltage() == 12_V);
+    }
+    SECTION("Differential wrist") {
+        chargerlib::DifferentialMechanism wrist{a, b, {}};
+        const auto shafts = wrist.InverseKinematics({.25_tr, .125_tr});
+        CHECK(shafts.left == .375_tr);
+        CHECK(shafts.right == .125_tr);
+        REQUIRE(wrist.SetGoal(wrist.ForwardKinematics(shafts)));
+        tick(wrist);
+        CHECK(Power::GetVInVoltage() < 12_V);
+        for (bool enabled : {false, true}) {
+            DS::SetEnabled(enabled);
+            DS::NotifyNewData();
+            tick(wrist);
+            CHECK_FALSE(wrist.AtGoal());
+            CHECK(Power::GetVInVoltage() == 12_V);
+        }
+    }
+}
+
+TEST_CASE("Examples: project ramp travel, lead a shot and regulate wheel speed", "[examples]") {
+    using namespace wpi::units;
+    chargerlib::TiltScaledOdometry wheel;
+    REQUIRE(wheel.Update({1_m, {}}, {}, {}));
+    const auto travel = wheel.Update({3_m, {}}, 30_deg, {});
+    REQUIRE(travel);
+    CHECK(travel->distance.value() == Catch::Approx(1 + std::sqrt(3.)));
+    wheel.Reset();
+    CHECK_FALSE(wheel.Update({1_m, {}}, radian_t{std::numeric_limits<double>::quiet_NaN()}, {}));
+    const auto shot = chargerlib::ShootOnTheMove::Solve(
+        wpi::math::Pose2d{travel->distance, 0_m, {}}, 0_mps, 1_mps,
+        wpi::math::Translation2d{6_m, 0_m}, [](meter_t) { return 0.5_s; });
+    REQUIRE(shot.converged);
+    CHECK(shot.virtualTarget.Y() == -0.5_m);
+    auto loop = chargerlib::LqrController::Velocity(2, .5, .25, 2, 20_ms, 6_V);
+    double speed = 0;
+    for (int i = 0; i < 150; ++i) {
+        const auto voltage = loop.Calculate(speed, 2);
+        REQUIRE(std::abs(voltage.value()) <= 6);
+        speed += .02 * (voltage.value() - 2 * speed) / .5;
+    }
+    CHECK(speed == Catch::Approx(2).margin(.001));
+}
 
 TEST_CASE("Examples: wheel slip and impact diagnostics", "[examples]") {
     using namespace wpi::units;

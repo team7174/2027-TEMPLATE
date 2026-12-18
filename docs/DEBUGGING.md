@@ -21,7 +21,11 @@ Check axes before comparing a ratio (0–1) with a percentage (0–100).
 | --- | --- |
 | Which auto? | Compare `/ChargerLib/Auto/Selected` with `/ChargerLib/Auto/Options`. `None` means no motion. |
 | Thermal cutoff? | Check the ChargerLib warning, `/Subsystems/<Name>/ThermalTripped` and motor temperature. Cool below cutoff minus margin (default 5 °C), then request again. |
-| Slip or impact? | When `SwerveDiagnosticsLogger` is wired, compare `SkidRatio` and `IsSkidding` with `Jerk` (m/s³) and `CollisionDetected` under `/ChargerLib/Swerve/`. |
+| Slip or impact? | Compare `/ChargerLib/Swerve/SkidRatio` and `IsSkidding` with `/ChargerLib/Swerve/CollisionDetected` and `Jerk` (m/s³). Impact detection needs fresh Pigeon acceleration on enabled hardware. |
+| Weak pack? | Compare `/ChargerLib/Power/EstimatedInternalResistanceOhms` after a load change with `TotalCurrent`, `MinVoltage` and `WeakBattery`. Check the PDH port and connectors; wiring resistance counts too. |
+| Radio dropout? | Under `/ChargerLib/System/Radio/`, check `Available`, `Linked`, `BadLink`, `RSSI` and `SNR`. Check VH-109 power and team IP. Desktop does not poll. |
+| Which bus? | Check `/ChargerLib/System/CAN/can_s0/` through `/ChargerLib/System/CAN/can_s4/`: `Available`, `Utilization`, `BusOffCount` and `TxFullCount`. A rate of −1 means unknown. |
+| USB alert? | Check `/u/logs` on SystemCore. Missing means absent or unwritable; low means less than 64 MiB free. A stalled writer means no identifiable open USB log, truncation or no growth for 5 s. Check the mount and free space while disabled. Never rename an active file. |
 | Did a loop run late? | `/ChargerLib/System/LoopTimeSeconds`, `/ChargerLib/System/LoopThresholdSeconds`, `/ChargerLib/System/LoopOverruns` |
 | Did CAN or NT drop out? | `/ChargerLib/System/CAN/Utilization`, `/ChargerLib/System/CAN/BusOff`, `/ChargerLib/System/CAN/TxFull`, `/ChargerLib/System/NTClients` |
 | Which load drew power? | `/ChargerLib/Power/ChannelAmps` requires a working, configured distribution port. |

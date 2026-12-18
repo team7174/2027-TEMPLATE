@@ -92,6 +92,21 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(self.generate(*default), self.generate(*default, '--profile', 'trapezoidal'))
         self.assertNotIn('thermalCutoff', self.generate(*default))
 
+    def test_ramps(self):
+        before = self.snapshot()
+        base = ['--type', 'roller', '--name', 'Drum']
+        for mode in ('open', 'closed'):
+            flag = f'--{mode}-loop-ramp'
+            for invalid in ('-0.01', '5.01', 'nan', 'inf', '-inf', 'bad'):
+                self.generate(*base, flag, invalid, fail=True)
+            for kind in ('sensor', 'vision'):
+                self.generate('--name', 'NoMotor', '--type', kind, flag, '1', fail=True)
+            self.assertEqual(self.generate(*base, '--wire'), self.generate(*base, '--wire', flag, '0'))
+            diff = self.generate(*base, '--wire', flag, '5')
+            self.assertIn(f'config.{mode}LoopRampPeriod = wpi::units::second_t{{5.0}};', diff)
+            self.assertEqual(diff.count('LoopRampPeriod'), 1)
+        self.assertEqual(before, self.snapshot())
+
     def test_browser_parity(self):
         # Exercise the actual offline document, including its input handlers, without WebDriver.
         chrome = next((path for path in [os.getenv('CHROME_BIN'), shutil.which('chromium'),
@@ -111,6 +126,7 @@ class GeneratorTest(unittest.TestCase):
               $('base').value='Demo'+results.length;
               $('leader').value='33'; $('follower').value=optional?'34':'';
               $('cutoff').value=optional?'82.5':''; $('profile').value=optional?'exponential':'trapezoidal';
+              $('openRamp').value=optional?'0.125':''; $('closedRamp').value=optional?'5':'0';
               $('ratio').value=optional?'12.25':ratios[kind];
               input('notes',optional?'Check zero °C':'');
               if ($('error').textContent || !files.length) throw Error('Invalid preview');
@@ -127,6 +143,21 @@ class GeneratorTest(unittest.TestCase):
               results.push([$('command').textContent,files]);
             }
           }
+        }
+        input('kind','roller'); input('model','krakenx60'); input('follower','');
+        for (const loop of ['open','closed']) {
+          input('loop',loop);
+          const id = loop+'Ramp';
+          input(id,'0');
+          const fast = simulate('roller').samples[1][2];
+          input(id,'5');
+          if (!(simulate('roller').samples[1][2] < fast) || !$('command').textContent.includes('--'+loop+'-loop-ramp 5.0'))
+            throw Error('Missing ramp response: '+loop);
+          for (const invalid of ['-0.1','5.01','NaN','Infinity','1e999']) {
+            input(id,invalid);
+            if (files.length || !$('graph').hidden || $('command').textContent) throw Error('Invalid ramp accepted');
+          }
+          input(id,'');
         }
         input('kind','pivot'); input('model','krakenx60'); input('follower','');
         input('profile','trapezoidal');
